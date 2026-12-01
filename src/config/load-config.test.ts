@@ -84,17 +84,19 @@ describe("loadConfig", () => {
     expect(columns.map((c) => c.key)).toContain("fit_score");
   });
 
-  it("returns only enabled boards, with LinkedIn kept on email alerts", () => {
+  it("returns only enabled boards, with LinkedIn configured for email alerts", () => {
     delete process.env.JOBPILOT_CONFIG_DIR;
 
-    const enabled = enabledBoards(loadConfig({ force: true }).boards);
+    const boards = loadConfig({ force: true }).boards;
+    const enabled = enabledBoards(boards);
 
     expect(enabled.map((b) => b.name)).not.toContain("Indeed");
     expect(enabled.map((b) => b.name)).not.toContain("Glassdoor");
 
-    const linkedin = enabled.find((b) => b.name === "LinkedIn");
+    const linkedin = boards.boards.find((b) => b.name === "LinkedIn");
     expect(linkedin?.type).toBe("email_monitor");
     expect(linkedin?.email_filter).toBeTruthy();
+    expect(enabled.map((b) => b.name)).not.toContain("LinkedIn");
   });
 
   it("uses Africa/Lagos 08:00, not a UTC schedule", () => {
@@ -155,7 +157,9 @@ describe("loadConfig", () => {
     tempDir = mkdtempSync(join(tmpdir(), "jobpilot-empty-"));
     process.env.JOBPILOT_CONFIG_DIR = tempDir;
 
-    expect(() => loadConfig({ force: true })).toThrow(/Cannot read config file .*profile\.json: ENOENT/);
+    expect(() => loadConfig({ force: true })).toThrow(
+      /Cannot read config file .*profile\.json: ENOENT/,
+    );
   });
 
   it("fails on malformed JSON", () => {
