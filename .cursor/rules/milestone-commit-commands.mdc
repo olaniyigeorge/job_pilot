@@ -1,0 +1,14 @@
+---
+description: Give per-file Git staging and commit commands after each milestone build
+alwaysApply: true
+---
+
+# Milestone commit commands
+
+After completing and verifying each implementation milestone, include copyable Git commands for every file changed in that milestone:
+
+```sh
+git add '<filename>' && git commit -m '<conventional commit message>'
+```
+
+Use one command per file, including new files. Base each Conventional Commit message on that file's actual diff. Quote paths so shell metacharacters such as `[id]` are safe. Exclude unrelated changes already present in the worktree. Provide the commands without running them unless the user explicitly asks you to commit.
