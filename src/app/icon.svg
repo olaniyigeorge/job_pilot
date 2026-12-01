@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="JobPilot JP">
+  <rect width="256" height="256" rx="52" fill="#0d242b"/>
+  <path d="M48 72h69v90c0 30-18 47-47 47-17 0-30-6-39-19" fill="none" stroke="#79ddbe" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M151 208V73h35c27 0 43 15 43 39s-16 39-43 39h-35" fill="none" stroke="#79ddbe" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
