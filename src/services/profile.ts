@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
-import { ensureDatabaseSchema, getPool } from "../automation/database";
+import { getDb } from "../db/client";
 
 export const profileInputSchema = z.object({
   firstName: z.string().min(1),
@@ -46,22 +46,14 @@ async function writeLocal(profile: StoredProfile): Promise<void> {
 
 export async function getProfile(): Promise<StoredProfile | null> {
   if (!process.env.DATABASE_URL) return readLocal();
-  await ensureDatabaseSchema();
-  const result = await getPool().query<{
-    id: number;
-    data: ProfileInput;
-    created_at: Date;
-    updated_at: Date;
-  }>("SELECT id,data,created_at,updated_at FROM jobpilot_profiles ORDER BY id LIMIT 1");
-  const row = result.rows[0];
-  return row
-    ? {
-        ...row.data,
-        id: row.id,
-        createdAt: row.created_at.toISOString(),
-        updatedAt: row.updated_at.toISOString(),
-      }
-    : null;
+  const row = await getDb().profile.findUnique({ where: { id: 1 } });
+  return row ? {
+    id: row.id, firstName: row.firstName, lastName: row.lastName,
+    ...(row.headline !== null ? { headline: row.headline } : {}),
+    ...(row.summary !== null ? { summary: row.summary } : {}),
+    ...(row.yearsOfExperience !== null ? { yearsOfExperience: row.yearsOfExperience } : {}),
+    createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
+  } : null;
 }
 
 export async function createProfile(input: ProfileInput): Promise<StoredProfile> {
@@ -72,34 +64,13 @@ export async function createProfile(input: ProfileInput): Promise<StoredProfile>
     await writeLocal(profile);
     return profile;
   }
-  await ensureDatabaseSchema();
-  const client = await getPool().connect();
   try {
-    await client.query("BEGIN");
-    await client.query("SELECT pg_advisory_xact_lock(704152)");
-    const found = await client.query("SELECT id FROM jobpilot_profiles LIMIT 1");
-    if (found.rowCount) throw new ProfileConflictError();
-    const result = await client.query<{
-      id: number;
-      data: ProfileInput;
-      created_at: Date;
-      updated_at: Date;
-    }>("INSERT INTO jobpilot_profiles(data) VALUES($1) RETURNING id,data,created_at,updated_at", [
-      input,
-    ]);
-    await client.query("COMMIT");
-    const row = result.rows[0];
-    return {
-      ...row.data,
-      id: row.id,
-      createdAt: row.created_at.toISOString(),
-      updatedAt: row.updated_at.toISOString(),
-    };
+    await getDb().profile.create({ data: { id: 1, ...input } });
+    return (await getProfile())!;
   } catch (error) {
-    await client.query("ROLLBACK");
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "P2002")
+      throw new ProfileConflictError();
     throw error;
-  } finally {
-    client.release();
   }
 }
 
@@ -111,22 +82,12 @@ export async function updateProfile(input: Partial<ProfileInput>): Promise<Store
     await writeLocal(profile);
     return profile;
   }
-  await ensureDatabaseSchema();
-  const result = await getPool().query<{
-    id: number;
-    data: ProfileInput;
-    created_at: Date;
-    updated_at: Date;
-  }>(
-    "UPDATE jobpilot_profiles SET data=data || $1::jsonb, updated_at=now() WHERE id=(SELECT id FROM jobpilot_profiles ORDER BY id LIMIT 1) RETURNING id,data,created_at,updated_at",
-    [input],
-  );
-  const row = result.rows[0];
-  if (!row) throw new ProfileNotFoundError("Profile not set up yet — POST first");
-  return {
-    ...row.data,
-    id: row.id,
-    createdAt: row.created_at.toISOString(),
-    updatedAt: row.updated_at.toISOString(),
-  };
+  try {
+    await getDb().profile.update({ where: { id: 1 }, data: input });
+  } catch (error) {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "P2025")
+      throw new ProfileNotFoundError("Profile not set up yet — POST first");
+    throw error;
+  }
+  return (await getProfile())!;
 }
