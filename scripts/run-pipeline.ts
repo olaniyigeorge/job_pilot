@@ -8,6 +8,7 @@ import { discoverJobUrl } from "../src/automation/discovery/url";
 import { discoverApiBoard } from "../src/automation/discovery/api-boards";
 import { discoverGmail, monitorReplies } from "../src/automation/discovery/gmail";
 import { scoreJob } from "../src/automation/matching/score";
+import { MIN_FIT_SCORE } from "../src/automation/fit";
 import { readStore, saveRun, updateJob } from "../src/automation/store";
 import type { DiscoveredJob } from "../src/automation/types";
 import { sendTelegram, syncSheet } from "../src/automation/integrations/google";
@@ -102,6 +103,7 @@ async function main() {
 
   const startedAt = new Date();
   const discovered: DiscoveredJob[] = [];
+  const queriedSources: string[] = [];
   const errors: string[] = [];
   let skipped = 0;
   for (const board of options.jobUrl ? [] : selected) {
@@ -137,7 +139,14 @@ async function main() {
     }
     try {
       const remaining = config.boards.scanner.max_total_new_jobs_per_run - discovered.length;
-      if (remaining <= 0) break;
+      if (remaining <= 0) {
+        log.info(
+          { board: board.name, limit: config.boards.scanner.max_total_new_jobs_per_run },
+          "job limit reached — remaining sources not queried",
+        );
+        break;
+      }
+      queriedSources.push(board.name);
       const jobs = await adapter(
         board,
         Math.min(config.boards.scanner.max_jobs_per_board_per_run, remaining),
@@ -150,6 +159,7 @@ async function main() {
     }
   }
   if (options.jobUrl) {
+    queriedSources.push("Manual URL");
     try {
       discovered.push(scoreJob(await discoverJobUrl(options.jobUrl), config.profile));
     } catch (error) {
@@ -158,16 +168,32 @@ async function main() {
     }
   }
 
+  const eligible = discovered.filter((job) => job.fitScore >= MIN_FIT_SCORE);
+  const belowMinimum = discovered.length - eligible.length;
   const prior = await readStore();
   const known = new Set(prior.jobs.map((job) => job.id));
   const seenThisRun = new Set<string>();
-  const fresh = discovered.filter((job) => {
+  const fresh = eligible.filter((job) => {
     if (known.has(job.id) || seenThisRun.has(job.id)) return false;
     seenThisRun.add(job.id);
     return true;
   });
   const deduped = fresh;
   const matched = deduped.filter((job) => job.status === "shortlisted").length;
+  const sourceSummaries = [...new Set(queriedSources)].map((source) => {
+    const fromSource = discovered.filter((job) => job.source === source);
+    const passing = fromSource.filter((job) => job.fitScore >= MIN_FIT_SCORE);
+    const newJobs = deduped.filter((job) => job.source === source);
+    return {
+      source,
+      fetched: fromSource.length,
+      aboveMinimumFit: passing.length,
+      belowMinimumFit: fromSource.length - passing.length,
+      newJobs: newJobs.length,
+      alreadySeenOrDuplicate: passing.length - newJobs.length,
+      shortlisted: newJobs.filter((job) => job.status === "shortlisted").length,
+    };
+  });
   const storedJobs = new Map(prior.jobs.map((job) => [job.id, job]));
   if (!options.dryRun) {
     let emailUpdates = 0;
@@ -232,14 +258,26 @@ async function main() {
     }
   }
 
+  for (const summary of sourceSummaries) {
+    log.info(
+      summary,
+      `${summary.source}: ${summary.fetched} fetched, ${summary.aboveMinimumFit} above ${MIN_FIT_SCORE}% fit, ${summary.newJobs} ${options.dryRun ? "would be new" : "new"}`,
+    );
+  }
+
   log.info(
     {
       discovered: deduped.length,
+      fetched: discovered.length,
+      aboveMinimumFit: eligible.length,
+      belowMinimum,
+      alreadySeenOrDuplicate: eligible.length - deduped.length,
       matched,
-      tailored: 0,
-      queuedForApproval: 0,
+      sourcesQueried: queriedSources.length,
+      sourcesNotQueried: options.jobUrl ? 0 : selected.length - queriedSources.length - skipped,
       skipped,
       errors: errors.length,
+      durationSeconds: Math.round((Date.now() - startedAt.getTime()) / 1000),
     },
     options.dryRun ? "dry-run complete — nothing written" : "run complete",
   );
