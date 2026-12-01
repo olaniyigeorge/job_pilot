@@ -1,10 +1,10 @@
-# JobPilot database design (proposal)
+# JobPilot database design and implementation
 
-Status: design for review; no schema or application behavior has changed. Decisions: Prisma ORM, one tenant, PostgreSQL with a local JSON fallback, and a fresh start for records.
+Status: implemented with Prisma ORM 7, one tenant, PostgreSQL with a local JSON fallback, and a fresh start for records. The active schema is `prisma/schema.prisma`; migrations are under `prisma/migrations`.
 
 ## Starting point
 
-The active store uses `pg` and three tables (`jobpilot_jobs`, `jobpilot_runs`, `jobpilot_profiles`) whose records are largely `jsonb`. The app also supports local JSON files when `DATABASE_URL` is absent. Generated Prisma migration files under `migrations/app/` describe different profile, skill, and preference tables, but the runtime does not use them and the required Prisma packages are absent. Do not apply those files as the new schema without reconciling them.
+The old store used three `jobpilot_*` JSONB tables. They remain untouched as a baseline but are no longer read by the app. The generated Prisma 8 files under `migrations/app/` are historical and are not part of the active Prisma 7 migration history.
 
 ## Design goals
 
@@ -26,13 +26,13 @@ One profile for this installation: `id` (singleton key), `first_name`, `last_nam
 
 ### `jobs`
 
-`id` (UUID primary key), `canonical_url`, `url_hash`, `company`, `title`, `location_text`, `description`, `salary_text`, `published_at`, `first_seen_at`, `last_seen_at`, `status`, `created_at`, `updated_at`. Store the current ten statuses as a checked text value. Use text for salary until a parser can distinguish currency, period, and range reliably. Keep `source_payload jsonb` only for provider-specific fields that the app does not yet query. Return this stable UUID through the API and CLI; retain provider IDs only in observations.
+`id` (source-generated text primary key, retained for API and CLI compatibility), `canonical_url`, `url_hash`, `company`, `title`, `location_text`, `description`, `salary_text`, `published_at`, `first_seen_at`, `last_seen_at`, `status`, `created_at`, `updated_at`. Status is checked in SQL. Salary remains text until currency, period, and range can be parsed reliably. Provider-specific data can use `source_payload jsonb`.
 
 Do not rely on the existing IDs alone for deduplication: some adapters hash URLs, while others use provider IDs or Gmail message IDs. Normalize URL tracking parameters, then use a stable source/provider ID when available and a URL fingerprint as fallback. Treat cross-source matches as candidates for merging; never automatically merge distinct applications solely by company and title.
 
 ### `job_observations`
 
-`id`, `job_id` FK, `source_id` FK, `run_id` nullable FK, `external_id` nullable, `observed_url`, `seen_at`, `raw_metadata jsonb` nullable. Unique `(source_id, external_id)` when an external ID exists. This records discovery provenance and supports one job seen by multiple boards or runs. An ingestion upsert updates `jobs.last_seen_at` without overwriting status, notes, or application records.
+`id`, `job_id` FK, `source_id` FK, `run_id` nullable FK, `external_id` nullable, `observed_url`, `seen_at`, `raw_metadata jsonb` nullable. `(source_id, external_id)` is indexed while each observation is retained per run. Ingestion updates `jobs.last_seen_at` without overwriting status, notes, or application records.
 
 ### `match_assessments`
 
@@ -40,7 +40,7 @@ Do not rely on the existing IDs alone for deduplication: some adapters hash URLs
 
 ### `pipeline_runs` and `run_errors`
 
-`pipeline_runs`: `id` (UUID), `started_at`, `completed_at` nullable, `status` (`running`, `success`, `partial`, `failed`), `discovered_count`, `matched_count`, `skipped_count`, `trigger` (`scheduled`, `manual`, `cli`), `created_at`. `run_errors`: `id`, `run_id` FK, `source_id` nullable FK, `stage`, `message`, `created_at`. Store each error separately rather than an array. An unfinished run remains visible as `running` if a process exits early; a recovery process can mark stale runs failed.
+`pipeline_runs`: `id` (source-generated text), `started_at`, `completed_at` nullable, `status` (`running`, `success`, `partial`, `failed`), `discovered_count`, `matched_count`, `skipped_count`, `trigger` (`scheduled`, `manual`, `cli`), `created_at`. `run_errors`: `id`, `run_id` FK, `source_id` nullable FK, `stage`, `message`, `created_at`. Errors have separate rows. A future pipeline change can persist a `running` row at startup and recover stale runs after a crash.
 
 ### `applications`
 
@@ -71,7 +71,7 @@ Keep a `JobRepository` interface with PostgreSQL/Prisma and local JSON implement
 
 1. Add Prisma 7 dependencies, schema, adapter, and initial migration. Remove the unused Prisma 8 generated artifacts from the active migration path.
 2. Create the new tables alongside `jobpilot_*`. Since existing records are not needed, no importer or backfill is required. Keep the old tables untouched until the new path is verified, then retire them in a later migration.
-3. Introduce the shared repository interface and both Prisma/PostgreSQL and local JSON implementations. Update API, CLI, pipeline, and draft flows to use it. Preserve the response shape where practical; use new UUIDs for new jobs and runs.
+3. Route store and profile operations to Prisma/PostgreSQL when `DATABASE_URL` is set, and to local JSON otherwise. Preserve API and CLI job IDs during this cutover.
 4. Replace request-time `CREATE TABLE` with explicit `prisma migrate dev` locally and `prisma migrate deploy` before the app or scheduled runner starts in deployed environments.
 5. Verify both storage modes against the same key behavior, including deduplication, user status retention, application updates, and run reporting. Exercise migration from an empty PostgreSQL database and a local JSON workspace.
 6. Switch the app to the new store. Back up old `jobpilot_*` tables and local data before any later cleanup, even though their records will not be imported.
@@ -79,3 +79,12 @@ Keep a `JobRepository` interface with PostgreSQL/Prisma and local JSON implement
 ## Remaining product decision
 
 Board configuration and the full search profile stay in validated config files for phase one, because the current UI does not edit them. Revisit this when settings editing becomes part of the app.
+
+## Production readiness gaps
+
+- **Deployment and credentials:** Configure a managed PostgreSQL database, backup/restore, least-privilege credentials, and the API token in the deployment environment. For an existing database with only legacy tables, mark the baseline migration applied once before `db:migrate`.
+- **Artifacts:** Draft screenshots, CVs, and cover letters are still stored on the local filesystem and referenced by local paths. They need durable private object storage for a multi-instance or ephemeral deployment.
+- **Pipeline scale:** The discovery pipeline still loads the full job store to deduplicate and sync Sheets. API listing and status counts now query PostgreSQL directly, but pipeline ingestion needs database-side deduplication and pagination before large volumes.
+- **Local fallback:** JSON mode is intended for a single persistent process. It has atomic file replacement but no cross-process locking or database-style transactions.
+- **Dependency advisories:** Audit the current lockfile and update or mitigate advisories before deployment. The latest local audit reported one critical, three high, and one moderate advisory; some are in development tooling, so assess runtime exposure separately.
+- **Operational checks:** Add a database-aware readiness check, alerting for failed/stale runs, and a restore rehearsal. The current `/api/health` endpoint is a liveness response only.
