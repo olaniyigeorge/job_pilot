@@ -29,7 +29,11 @@ use the same `jobpilot init` commands.
 
 1. Install Node.js 22 or newer and run `npm ci`.
 2. Copy `.env.example` to `.env`. Set `JOBPILOT_API_TOKEN` and either `DATABASE_URL` (PostgreSQL)
-   or leave it blank to use the local JSON store. For PostgreSQL, run `npm run db:migrate`.
+   or leave it blank to use the local JSON store. For PostgreSQL, run `npm run db:migrate`
+   before starting the app. The schema and versioned migrations live under `prisma/`.
+   If this database already has the old `jobpilot_*` tables but no Prisma migration history,
+   run `npx prisma migrate resolve --applied 20261201130000_legacy_baseline` once before
+   `npm run db:migrate`. This marks those existing tables as the baseline without altering them.
 3. Edit `config/profile.json` and `config/job_boards.json` for your search. RSS, RemoteOK's public
    feed, and Hacker News jobs are wired by default. Configure company-specific Greenhouse, Lever, or
    Ashby API boards with their provider and board slug. Boards without a usable source stay disabled.
@@ -93,7 +97,7 @@ monitor never changes application status automatically.
 
 ## Scheduled discovery
 
-`.github/workflows/daily.yml` runs discovery at 08:00 Lagos time (07:00 UTC) and supports manual
+`.github/workflows/daily.yml` runs discovery at 08:00 and 20:00 Lagos time (07:00 and 19:00 UTC) and supports manual
 dispatch. Add `DATABASE_URL` as a GitHub Actions secret so scheduled runs share the same records as
 the API deployment. Add Google and Telegram secrets only for integrations you enable. Deploy the
 Next.js app with the same `DATABASE_URL` and `JOBPILOT_API_TOKEN` to view those records remotely.
@@ -111,7 +115,8 @@ The npm CLI supports `jobpilot init`, `jobpilot discover [--dry-run|--live]`, an
 | `npm run pipeline -- --live`            | Discover, score, and save jobs and run history                         |
 | `npm run pipeline -- --job-url=<url>`   | Discover and score one public job posting                              |
 | `npm run application:draft -- <job-id>` | Generate reviewable application materials and a filled form screenshot |
-| `npm run db:migrate`                    | Create the PostgreSQL runtime tables and indexes                       |
+| `npm run db:generate`                   | Generate the Prisma client                                             |
+| `npm run db:migrate`                    | Apply pending PostgreSQL migrations                                    |
 | `npm run lint` / `typecheck` / `test`   | Project checks                                                         |
 
 LinkedIn is never scraped or logged into. API credentials, `.env`, browser state, CV source files,
