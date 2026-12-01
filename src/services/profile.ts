@@ -47,13 +47,18 @@ async function writeLocal(profile: StoredProfile): Promise<void> {
 export async function getProfile(): Promise<StoredProfile | null> {
   if (!process.env.DATABASE_URL) return readLocal();
   const row = await getDb().profile.findUnique({ where: { id: 1 } });
-  return row ? {
-    id: row.id, firstName: row.firstName, lastName: row.lastName,
-    ...(row.headline !== null ? { headline: row.headline } : {}),
-    ...(row.summary !== null ? { summary: row.summary } : {}),
-    ...(row.yearsOfExperience !== null ? { yearsOfExperience: row.yearsOfExperience } : {}),
-    createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
-  } : null;
+  return row
+    ? {
+        id: row.id,
+        firstName: row.firstName,
+        lastName: row.lastName,
+        ...(row.headline !== null ? { headline: row.headline } : {}),
+        ...(row.summary !== null ? { summary: row.summary } : {}),
+        ...(row.yearsOfExperience !== null ? { yearsOfExperience: row.yearsOfExperience } : {}),
+        createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+      }
+    : null;
 }
 
 export async function createProfile(input: ProfileInput): Promise<StoredProfile> {
