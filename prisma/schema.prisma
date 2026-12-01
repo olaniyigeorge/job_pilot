@@ -1,0 +1,204 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Profile {
+  id                Int      @id @default(1)
+  firstName         String   @map("first_name")
+  lastName          String   @map("last_name")
+  headline          String?
+  summary           String?
+  yearsOfExperience Int?     @map("years_of_experience")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("profiles")
+}
+
+model Source {
+  id           String           @id @default(uuid()) @db.Uuid
+  name         String
+  kind         String
+  provider     String?
+  configKey    String?          @unique @map("config_key")
+  createdAt    DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  observations JobObservation[]
+  runErrors    RunError[]
+
+  @@map("sources")
+}
+
+model Job {
+  id               String             @id
+  canonicalUrl     String             @map("canonical_url")
+  urlHash          String?            @map("url_hash")
+  company          String
+  title            String
+  locationText     String             @map("location_text")
+  description      String
+  salaryText       String?            @map("salary_text")
+  publishedAt      DateTime?          @map("published_at") @db.Timestamptz(6)
+  firstSeenAt      DateTime           @map("first_seen_at") @db.Timestamptz(6)
+  lastSeenAt       DateTime           @map("last_seen_at") @db.Timestamptz(6)
+  status           String
+  sourcePayload    Json?              @map("source_payload")
+  createdAt        DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+  observations     JobObservation[]
+  assessments      MatchAssessment[]
+  application      Application?
+  drafts           ApplicationDraft[]
+  emailSignals     EmailSignal[]
+  statusEvents     JobStatusEvent[]
+
+  @@index([status, firstSeenAt(sort: Desc)])
+  @@index([lastSeenAt(sort: Desc)])
+  @@index([urlHash])
+  @@map("jobs")
+}
+
+model PipelineRun {
+  id              String           @id
+  startedAt       DateTime         @map("started_at") @db.Timestamptz(6)
+  completedAt     DateTime?        @map("completed_at") @db.Timestamptz(6)
+  status          String
+  discoveredCount Int              @default(0) @map("discovered_count")
+  matchedCount    Int              @default(0) @map("matched_count")
+  skippedCount    Int              @default(0) @map("skipped_count")
+  trigger         String           @default("cli")
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  observations    JobObservation[]
+  assessments     MatchAssessment[]
+  errors          RunError[]
+
+  @@index([completedAt(sort: Desc)])
+  @@map("pipeline_runs")
+}
+
+model RunError {
+  id        String      @id @default(uuid()) @db.Uuid
+  runId     String      @map("run_id")
+  sourceId  String?     @map("source_id") @db.Uuid
+  stage     String
+  message   String
+  createdAt DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  run       PipelineRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  source    Source?     @relation(fields: [sourceId], references: [id])
+
+  @@index([runId])
+  @@map("run_errors")
+}
+
+model JobObservation {
+  id          String       @id @default(uuid()) @db.Uuid
+  jobId       String       @map("job_id")
+  sourceId    String       @map("source_id") @db.Uuid
+  runId       String?      @map("run_id")
+  externalId  String?      @map("external_id")
+  observedUrl String       @map("observed_url")
+  seenAt      DateTime     @map("seen_at") @db.Timestamptz(6)
+  rawMetadata Json?        @map("raw_metadata")
+  job         Job          @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  source      Source       @relation(fields: [sourceId], references: [id])
+  run         PipelineRun? @relation(fields: [runId], references: [id])
+
+  @@index([jobId])
+  @@index([runId])
+  @@index([sourceId, externalId])
+  @@map("job_observations")
+}
+
+model MatchAssessment {
+  id            String       @id @default(uuid()) @db.Uuid
+  jobId         String       @map("job_id")
+  runId         String?      @map("run_id")
+  score         Int
+  matchedSkills String[]     @default([]) @map("matched_skills")
+  missingSkills String[]     @default([]) @map("missing_skills")
+  excluded      Boolean
+  scorerVersion String       @default("v1") @map("scorer_version")
+  assessedAt    DateTime     @default(now()) @map("assessed_at") @db.Timestamptz(6)
+  job           Job          @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  run           PipelineRun? @relation(fields: [runId], references: [id])
+
+  @@index([jobId, assessedAt(sort: Desc)])
+  @@map("match_assessments")
+}
+
+model Application {
+  id             String    @id @default(uuid()) @db.Uuid
+  jobId          String    @unique @map("job_id")
+  appliedAt      DateTime? @map("applied_at") @db.Date
+  followUpAt     DateTime? @map("follow_up_at") @db.Date
+  interviewStage String?   @map("interview_stage")
+  outcome        String?
+  excitement     Int?
+  notes          String?
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  job            Job       @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([followUpAt])
+  @@map("applications")
+}
+
+model ApplicationDraft {
+  id                    String     @id @default(uuid()) @db.Uuid
+  jobId                 String     @map("job_id")
+  createdAt             DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  resumeAttached        Boolean    @map("resume_attached")
+  missingRequiredFields String[]   @default([]) @map("missing_required_fields")
+  state                 String
+  job                   Job        @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  artifacts             Artifact[]
+
+  @@index([jobId, createdAt(sort: Desc)])
+  @@map("application_drafts")
+}
+
+model Artifact {
+  id         String           @id @default(uuid()) @db.Uuid
+  draftId    String           @map("draft_id") @db.Uuid
+  kind       String
+  storageKey String           @map("storage_key")
+  createdAt  DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  draft      ApplicationDraft @relation(fields: [draftId], references: [id], onDelete: Cascade)
+
+  @@unique([draftId, kind])
+  @@map("artifacts")
+}
+
+model EmailSignal {
+  id                String    @id @default(uuid()) @db.Uuid
+  jobId             String    @map("job_id")
+  providerMessageId String    @unique @map("provider_message_id")
+  subject           String
+  snippet           String
+  category          String
+  receivedAt        DateTime? @map("received_at") @db.Timestamptz(6)
+  detectedAt        DateTime  @map("detected_at") @db.Timestamptz(6)
+  reviewedAt        DateTime? @map("reviewed_at") @db.Timestamptz(6)
+  job               Job       @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId, receivedAt(sort: Desc)])
+  @@map("email_signals")
+}
+
+model JobStatusEvent {
+  id         String   @id @default(uuid()) @db.Uuid
+  jobId      String   @map("job_id")
+  fromStatus String?  @map("from_status")
+  toStatus   String   @map("to_status")
+  reason     String?
+  actor      String
+  changedAt  DateTime @default(now()) @map("changed_at") @db.Timestamptz(6)
+  job        Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId, changedAt(sort: Desc)])
+  @@map("job_status_events")
+}
