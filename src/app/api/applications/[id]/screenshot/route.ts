@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { NextResponse } from "next/server";
-import { readStore } from "../../../../../automation/store";
+import { getJob } from "../../../../../automation/store";
 import { requireApiToken } from "../../../../../lib/api-auth";
 
 export const runtime = "nodejs";
@@ -9,7 +9,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const denied = requireApiToken(request);
   if (denied) return denied;
   const { id } = await context.params;
-  const job = (await readStore()).jobs.find((item) => item.id === id);
+  const job = await getJob(id);
   if (!job?.applicationDraft)
     return NextResponse.json({ error: "No application draft exists" }, { status: 404 });
   try {
