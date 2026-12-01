@@ -1,7 +1,13 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { DiscoveredJob, JobStore, RunRecord } from "./types";
-import { readPostgresStore, savePostgresRun, updatePostgresJob } from "./postgres-store";
+import {
+  getPostgresJob,
+  listPostgresJobs,
+  readPostgresStore,
+  savePostgresRun,
+  updatePostgresJob,
+} from "./postgres-store";
 
 const storePath = () => resolve(process.env.JOBPILOT_DATA_DIR?.trim() || "data", "jobpilot.json");
 
@@ -19,6 +25,21 @@ export async function readStore(): Promise<JobStore> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { jobs: [], runs: [] };
     throw error;
   }
+}
+
+export async function listJobs(
+  status?: string | null,
+  since?: string | null,
+): Promise<DiscoveredJob[]> {
+  if (process.env.DATABASE_URL) return listPostgresJobs(status, since);
+  return (await readStore()).jobs.filter(
+    (job) => (!status || job.status === status) && (!since || job.dateFound >= since),
+  );
+}
+
+export async function getJob(id: string): Promise<DiscoveredJob | null> {
+  if (process.env.DATABASE_URL) return getPostgresJob(id);
+  return (await readStore()).jobs.find((job) => job.id === id) ?? null;
 }
 
 export async function writeStore(store: JobStore): Promise<void> {
