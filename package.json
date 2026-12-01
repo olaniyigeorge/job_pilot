@@ -7,17 +7,33 @@
   "bin": {
     "jobpilot": "bin/jobpilot.js"
   },
-  "files": ["bin/", "config/profile.json", "config/job_boards.json", "config/cv_base.example.json", "migrations/", "scripts/", "src/", "next.config.ts", "tsconfig.json", "README.md", "LICENSE"],
-  "engines": { "node": ">=22" },
-  "publishConfig": { "access": "public" },
+  "files": [
+    "bin/",
+    "config/profile.json",
+    "config/job_boards.json",
+    "config/cv_base.example.json",
+    "migrations/",
+    "scripts/",
+    "src/",
+    "next.config.ts",
+    "tsconfig.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "prisma generate && next build",
     "start": "next start",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "prisma generate && tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "pipeline": "tsx scripts/run-pipeline.ts",
@@ -28,7 +44,9 @@
     "google:exchange": "tsx scripts/google-oauth.ts exchange",
     "playwright:install": "playwright install chromium",
     "application:draft": "tsx scripts/draft-application.ts",
-    "db:migrate": "tsx scripts/migrate.ts"
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "db:migrate:dev": "prisma migrate dev"
   },
   "repository": {
     "type": "git",
@@ -42,6 +60,8 @@
   },
   "homepage": "https://github.com/olaniyigeorge/job_pilot#readme",
   "dependencies": {
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
     "docx": "^9.16.0",
     "dotenv": "^17.4.2",
     "googleapis": "^190.0.0",
@@ -52,8 +72,8 @@
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "rss-parser": "^3.13.0",
-    "zod": "^4.6.5",
-    "tsx": "^4.23.15"
+    "tsx": "^4.23.15",
+    "zod": "^4.6.5"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",
@@ -63,6 +83,7 @@
     "eslint": "^10.12.0",
     "pino-pretty": "^13.2.0",
     "prettier": "^3.9.9",
+    "prisma": "^7.10.1",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.71.1",
     "vitest": "^5.0.3"
