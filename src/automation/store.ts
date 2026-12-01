@@ -1,19 +1,13 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { DiscoveredJob, JobStore, RunRecord } from "./types";
-import { ensureDatabaseSchema, getPool } from "./database";
+import { readPostgresStore, savePostgresRun, updatePostgresJob } from "./postgres-store";
 
 const storePath = () => resolve(process.env.JOBPILOT_DATA_DIR?.trim() || "data", "jobpilot.json");
 
 export async function readStore(): Promise<JobStore> {
   if (process.env.DATABASE_URL) {
-    await ensureDatabaseSchema();
-    const db = getPool();
-    const [jobs, runs] = await Promise.all([
-      db.query<{ data: DiscoveredJob }>("SELECT data FROM jobpilot_jobs ORDER BY created_at DESC"),
-      db.query<{ data: RunRecord }>("SELECT data FROM jobpilot_runs ORDER BY completed_at ASC"),
-    ]);
-    return { jobs: jobs.rows.map((row) => row.data), runs: runs.rows.map((row) => row.data) };
+    return readPostgresStore();
   }
   try {
     const parsed: unknown = JSON.parse(await readFile(storePath(), "utf8"));
@@ -29,29 +23,7 @@ export async function readStore(): Promise<JobStore> {
 
 export async function writeStore(store: JobStore): Promise<void> {
   if (process.env.DATABASE_URL) {
-    await ensureDatabaseSchema();
-    const db = getPool();
-    const client = await db.connect();
-    try {
-      await client.query("BEGIN");
-      for (const job of store.jobs)
-        await client.query(
-          "INSERT INTO jobpilot_jobs(id,data) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET data=EXCLUDED.data, updated_at=now()",
-          [job.id, job],
-        );
-      for (const run of store.runs)
-        await client.query(
-          "INSERT INTO jobpilot_runs(id,data,completed_at) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET data=EXCLUDED.data, completed_at=EXCLUDED.completed_at",
-          [run.id, run, run.completedAt],
-        );
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
-    return;
+    throw new Error("writeStore is only supported for the local JSON store");
   }
   const path = storePath();
   await mkdir(dirname(path), { recursive: true });
@@ -62,28 +34,7 @@ export async function writeStore(store: JobStore): Promise<void> {
 
 export async function saveRun(run: RunRecord, jobs: DiscoveredJob[]): Promise<void> {
   if (process.env.DATABASE_URL) {
-    await ensureDatabaseSchema();
-    const db = getPool();
-    const client = await db.connect();
-    try {
-      await client.query("BEGIN");
-      for (const job of jobs)
-        await client.query(
-          "INSERT INTO jobpilot_jobs(id,data) VALUES($1,$2) ON CONFLICT(id) DO NOTHING",
-          [job.id, job],
-        );
-      await client.query(
-        "INSERT INTO jobpilot_runs(id,data,completed_at) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET data=EXCLUDED.data, completed_at=EXCLUDED.completed_at",
-        [run.id, run, run.completedAt],
-      );
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
-    return;
+    return savePostgresRun(run, jobs);
   }
   const store = await readStore();
   const known = new Set(store.jobs.map((job) => job.id));
@@ -100,12 +51,7 @@ export async function updateJob(
   >,
 ): Promise<DiscoveredJob | null> {
   if (process.env.DATABASE_URL) {
-    await ensureDatabaseSchema();
-    const result = await getPool().query<{ data: DiscoveredJob }>(
-      "UPDATE jobpilot_jobs SET data=data || $2::jsonb, updated_at=now() WHERE id=$1 RETURNING data",
-      [id, update],
-    );
-    return result.rows[0]?.data ?? null;
+    return updatePostgresJob(id, update);
   }
   const store = await readStore();
   const job = store.jobs.find((item) => item.id === id);
