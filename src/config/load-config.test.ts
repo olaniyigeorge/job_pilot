@@ -84,7 +84,7 @@ describe("loadConfig", () => {
     expect(columns.map((c) => c.key)).toContain("fit_score");
   });
 
-  it("returns only enabled boards, with LinkedIn kept on email alerts", () => {
+  it("returns only enabled boards and keeps LinkedIn on email alerts", () => {
     delete process.env.JOBPILOT_CONFIG_DIR;
 
     const enabled = enabledBoards(loadConfig({ force: true }).boards);
@@ -92,7 +92,9 @@ describe("loadConfig", () => {
     expect(enabled.map((b) => b.name)).not.toContain("Indeed");
     expect(enabled.map((b) => b.name)).not.toContain("Glassdoor");
 
-    const linkedin = enabled.find((b) => b.name === "LinkedIn");
+    expect(enabled.map((b) => b.name)).not.toContain("LinkedIn");
+
+    const linkedin = loadConfig().boards.boards.find((b) => b.name === "LinkedIn");
     expect(linkedin?.type).toBe("email_monitor");
     expect(linkedin?.email_filter).toBeTruthy();
   });
