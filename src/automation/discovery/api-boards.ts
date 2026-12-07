@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
 import type { Board } from "../../config";
+import { jobIdentity } from "../job-identity";
 import type { DiscoveredJob } from "../types";
 
 type RecordValue = Record<string, unknown>;
@@ -10,7 +10,6 @@ const text = (value: unknown) =>
     .replace(/&amp;/g, "&")
     .replace(/\s+/g, " ")
     .trim();
-const idFor = (url: string) => createHash("sha256").update(url).digest("hex");
 let remoteOkCache: { at: number; data: unknown } | undefined;
 
 async function json(url: string, init?: RequestInit): Promise<unknown> {
@@ -27,7 +26,9 @@ function normalize(
   board: Board,
   item: RecordValue,
   fields: {
-    id: string;
+    provider: string;
+    scope: string;
+    nativeId?: string | number;
     title: string;
     company: string;
     location: string;
@@ -39,7 +40,12 @@ function normalize(
 ): DiscoveredJob | null {
   if (!fields.title || !fields.url || !/^https?:\/\//.test(fields.url)) return null;
   return {
-    id: fields.id || idFor(fields.url),
+    id: jobIdentity({
+      provider: fields.provider,
+      scope: fields.scope,
+      nativeId: fields.nativeId,
+      url: fields.url,
+    }),
     source: board.name,
     company: fields.company || board.name,
     title: fields.title,
@@ -89,7 +95,9 @@ export async function discoverApiBoard(
           board,
           item,
           {
-            id: `remoteok-${string(item.id)}`,
+            provider: "remoteok",
+            scope: "global",
+            nativeId: string(item.id),
             title: string(item.position),
             company: string(item.company),
             location: string(item.location),
@@ -120,7 +128,9 @@ export async function discoverApiBoard(
           board,
           item,
           {
-            id: `greenhouse-${string(item.id)}`,
+            provider: "greenhouse",
+            scope: token,
+            nativeId: string(item.id),
             title: string(item.title),
             company: string(params.company),
             location: string((item.location as RecordValue | undefined)?.name),
@@ -148,7 +158,9 @@ export async function discoverApiBoard(
           board,
           item,
           {
-            id: `ashby-${string(item.jobId) || idFor(url)}`,
+            provider: "ashby",
+            scope: org,
+            nativeId: string(item.jobId),
             title: string(item.title),
             company: org,
             location: string(item.location),
@@ -176,7 +188,9 @@ export async function discoverApiBoard(
           board,
           item,
           {
-            id: `lever-${string(item.id)}`,
+            provider: "lever",
+            scope: site,
+            nativeId: string(item.id),
             title: string(item.text),
             company: site,
             location: string((item.categories as RecordValue | undefined)?.location),
