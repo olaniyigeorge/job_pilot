@@ -160,14 +160,12 @@ async function main() {
 
   const prior = await readStore();
   const known = new Set(prior.jobs.map((job) => job.id));
-  const seenThisRun = new Set<string>();
-  const fresh = discovered.filter((job) => {
-    if (known.has(job.id) || seenThisRun.has(job.id)) return false;
-    seenThisRun.add(job.id);
-    return true;
-  });
-  const deduped = fresh;
-  const matched = deduped.filter((job) => job.status === "shortlisted").length;
+  // Keep the last source occurrence for an identity, so repeated entries refresh consistently.
+  const byIdentity = new Map<string, DiscoveredJob>();
+  for (const job of discovered) byIdentity.set(job.id, job);
+  const deduped = [...byIdentity.values()];
+  const newJobs = deduped.filter((job) => !known.has(job.id));
+  const matched = newJobs.filter((job) => job.status === "shortlisted").length;
   const storedJobs = new Map(prior.jobs.map((job) => [job.id, job]));
   if (!options.dryRun) {
     let emailUpdates = 0;
@@ -208,13 +206,13 @@ async function main() {
         startedAt: startedAt.toISOString(),
         completedAt: completedAt.toISOString(),
         status: errors.length
-          ? deduped.length
+          ? newJobs.length
             ? "partial"
             : "failed"
           : skipped > 0
             ? "partial"
             : "success",
-        discovered: deduped.length,
+        discovered: newJobs.length,
         matched,
         skipped,
         errors,
@@ -234,7 +232,7 @@ async function main() {
 
   log.info(
     {
-      discovered: deduped.length,
+      discovered: newJobs.length,
       matched,
       tailored: 0,
       queuedForApproval: 0,
