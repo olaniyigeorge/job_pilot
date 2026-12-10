@@ -4,6 +4,8 @@ import type { DiscoveredJob } from "../types";
 
 type RecordValue = Record<string, unknown>;
 const string = (value: unknown) => (typeof value === "string" ? value : "");
+const rawId = (value: unknown) =>
+  typeof value === "string" || typeof value === "number" ? value : undefined;
 const text = (value: unknown) =>
   string(value)
     .replace(/<[^>]*>/g, " ")
@@ -97,7 +99,7 @@ export async function discoverApiBoard(
           {
             provider: "remoteok",
             scope: "global",
-            nativeId: string(item.id),
+            nativeId: rawId(item.id),
             title: string(item.position),
             company: string(item.company),
             location: string(item.location),
@@ -130,7 +132,7 @@ export async function discoverApiBoard(
           {
             provider: "greenhouse",
             scope: token,
-            nativeId: string(item.id),
+            nativeId: rawId(item.id),
             title: string(item.title),
             company: string(params.company),
             location: string((item.location as RecordValue | undefined)?.name),
@@ -160,7 +162,7 @@ export async function discoverApiBoard(
           {
             provider: "ashby",
             scope: org,
-            nativeId: string(item.jobId),
+            nativeId: rawId(item.jobId),
             title: string(item.title),
             company: org,
             location: string(item.location),
@@ -190,7 +192,7 @@ export async function discoverApiBoard(
           {
             provider: "lever",
             scope: site,
-            nativeId: string(item.id),
+            nativeId: rawId(item.id),
             title: string(item.text),
             company: site,
             location: string((item.categories as RecordValue | undefined)?.location),

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { jobIdentity } from "./job-identity";
-import { readStore, saveRun, mergeProviderJob } from "./store";
+import { readStore, saveRun } from "./store";
 import type { DiscoveredJob, RunRecord } from "./types";
 
 const originalDataDir = process.env.JOBPILOT_DATA_DIR;
@@ -52,9 +52,10 @@ afterEach(async () => {
 });
 
 describe("job identity", () => {
-  it("is deterministic for the same provider, scope, and native ID", () => {
-    const input = { provider: "Greenhouse", scope: "Acme", nativeId: 42 };
-    expect(jobIdentity(input)).toBe(jobIdentity(input));
+  it("is deterministic across casing and string or number native IDs", () => {
+    expect(jobIdentity({ provider: "Greenhouse", scope: "Acme", nativeId: 42 })).toBe(
+      jobIdentity({ provider: " greenhouse ", scope: "ACME", nativeId: "42" }),
+    );
   });
 
   it("separates providers and provider accounts", () => {
@@ -84,14 +85,26 @@ describe("job identity", () => {
     expect(() => jobIdentity({ provider: "p", scope: " ", nativeId: "1" })).toThrow(/scope/);
     expect(() => jobIdentity({ provider: "p", scope: "s" })).toThrow(/requires/);
     expect(() => jobIdentity({ provider: "p", scope: "s", url: "/relative" })).toThrow(/HTTP/);
-    expect(() => jobIdentity({ provider: "p", scope: "s", url: "file:///tmp/job" })).toThrow(/HTTP/);
+    expect(() => jobIdentity({ provider: "p", scope: "s", url: "file:///tmp/job" })).toThrow(
+      /HTTP/,
+    );
   });
 });
 
 describe("provider job refresh", () => {
-  it("refreshes provider fields on repeat import and retains application-managed fields", () => {
+  it("updates one canonical record on repeat saveRun writes and preserves omitted and workflow fields", async () => {
+    tempDir = await mkdtemp(join(tmpdir(), "jobpilot-identity-"));
+    process.env.JOBPILOT_DATA_DIR = tempDir;
+    delete process.env.DATABASE_URL;
+
+    const id = jobIdentity({ provider: "Greenhouse", scope: "Acme", nativeId: 42 });
+    const sameId = jobIdentity({ provider: "greenhouse", scope: "acme", nativeId: "42" });
     const existing = job({
+      id,
       title: "Old title",
+      description: "Initial description",
+      salary: "$150k-$180k",
+      publishedAt: "2026-01-01T00:00:00.000Z",
       status: "applied",
       application: { notes: "Follow up", excitement: 4 },
       applicationDraft: {
@@ -110,24 +123,78 @@ describe("provider job refresh", () => {
         detectedAt: "2026-01-02T00:00:00.000Z",
       },
     });
-    const refreshed = mergeProviderJob(existing, job({ title: "New title", description: "Updated" }));
-    expect(refreshed.title).toBe("New title");
-    expect(refreshed.description).toBe("Updated");
-    expect(refreshed.status).toBe("applied");
-    expect(refreshed.application).toEqual(existing.application);
-    expect(refreshed.applicationDraft).toEqual(existing.applicationDraft);
-    expect(refreshed.emailSignal).toEqual(existing.emailSignal);
+    const incoming = job({
+      id: sameId,
+      title: "New title",
+      description: "Updated",
+      status: "discovered",
+    });
+
+    await saveRun(run("r1"), [existing]);
+    await saveRun(run("r2"), [incoming]);
+
+    const store = await readStore();
+    expect(store.jobs).toHaveLength(1);
+    expect(store.runs).toHaveLength(2);
+    expect(store.jobs[0].id).toBe(id);
+    expect(store.jobs[0].title).toBe("New title");
+    expect(store.jobs[0].description).toBe("Updated");
+    expect(store.jobs[0].status).toBe("applied");
+    expect(store.jobs[0].salary).toBe("$150k-$180k");
+    expect(store.jobs[0].publishedAt).toBe("2026-01-01T00:00:00.000Z");
+    expect(store.jobs[0].application).toEqual(existing.application);
+    expect(store.jobs[0].applicationDraft).toEqual(existing.applicationDraft);
+    expect(store.jobs[0].emailSignal).toEqual(existing.emailSignal);
   });
 
-  it("makes concurrent local retries idempotent and keeps one job", async () => {
+  it("makes concurrent local retries idempotent with one canonical record and preserved fields", async () => {
     tempDir = await mkdtemp(join(tmpdir(), "jobpilot-identity-"));
     process.env.JOBPILOT_DATA_DIR = tempDir;
     delete process.env.DATABASE_URL;
 
-    await Promise.all([saveRun(run("r1"), [job()]), saveRun(run("r2"), [job({ title: "Refreshed" })])]);
+    const id = jobIdentity({ provider: "greenhouse", scope: "acme", nativeId: 99 });
+    const first = job({
+      id,
+      title: "Initial",
+      salary: "$160k",
+      publishedAt: "2026-01-02T00:00:00.000Z",
+      status: "interviewing",
+      application: { notes: "Recruiter call" },
+      applicationDraft: {
+        screenshotPath: "shot.png",
+        coverLetterPath: "letter.docx",
+        tailoredCvPath: "cv.docx",
+        resumeAttached: true,
+        createdAt: "2026-01-02T00:00:00.000Z",
+        missingRequiredFields: [],
+      },
+      emailSignal: {
+        messageId: "mail-2",
+        subject: "Next step",
+        snippet: "Scheduling panel",
+        category: "interview",
+        detectedAt: "2026-01-03T00:00:00.000Z",
+      },
+    });
+    const second = job({
+      id,
+      title: "Refreshed",
+      description: "Updated body",
+      status: "discovered",
+    });
+
+    await Promise.all([saveRun(run("r1"), [first]), saveRun(run("r2"), [second])]);
     const store = await readStore();
     expect(store.jobs).toHaveLength(1);
-    expect(store.jobs[0].title).toBe("Refreshed");
     expect(store.runs).toHaveLength(2);
+    expect(store.jobs[0].id).toBe(id);
+    expect(store.jobs[0].title).toBe("Refreshed");
+    expect(store.jobs[0].description).toBe("Updated body");
+    expect(store.jobs[0].status).toBe("interviewing");
+    expect(store.jobs[0].salary).toBe("$160k");
+    expect(store.jobs[0].publishedAt).toBe("2026-01-02T00:00:00.000Z");
+    expect(store.jobs[0].application).toEqual(first.application);
+    expect(store.jobs[0].applicationDraft).toEqual(first.applicationDraft);
+    expect(store.jobs[0].emailSignal).toEqual(first.emailSignal);
   });
 });

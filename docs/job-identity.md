@@ -8,38 +8,45 @@
 job-<sha256(JSON([provider, scope, "native"|"url", value]))>
 ```
 
-JSON tuple encoding makes tuple boundaries unambiguous; hashing gives the database a predictable-length text key. Provider and scope are required. IDs are trimmed but otherwise kept intact. Identity never uses title, company, location, or description because these fields can change and are not reliable evidence that two listings are the same record.
+JSON tuple encoding keeps tuple boundaries unambiguous, and SHA-256 gives the database a fixed-length key. `provider` and `scope` are required, trimmed, and lowercased. String or numeric `nativeId` values are converted to trimmed strings without changing case or format. Identity never uses `title`, `company`, `location`, or `description` because those fields change and do not reliably prove two listings are the same record.
 
-The API adapters use these scopes:
+The API board adapters (`src/automation/discovery/api-boards.ts`) use these scopes:
 
-- RemoteOK: provider `remoteok`, scope `global`, based on its provider ID.
-- Greenhouse: provider `greenhouse`, scope equal to the configured board token, based on the job ID.
-- Ashby: provider `ashby`, scope equal to the configured organization slug, based on `jobId` when present.
-- Lever: provider `lever`, scope equal to the configured site slug, based on the posting ID.
+- RemoteOK: provider `remoteok`, scope `global`, native ID from `item.id` (string or number).
+- Greenhouse: provider `greenhouse`, scope `query_params.board_token`, native ID from `item.id` (string or number).
+- Ashby: provider `ashby`, scope `query_params.organization`, native ID from `item.jobId` (string or number) when present.
+- Lever: provider `lever`, scope `query_params.site`, native ID from `item.id` (string or number).
 
-When an adapter has no nonblank native ID, it uses the exact supplied HTTP(S) posting URL. It does not strip query parameters, rewrite hosts, or otherwise canonicalize URLs: those transformations could merge distinct records. A URL change can therefore produce a new identity even if it still points to the same real-world job.
+Other discovery adapters (`rss.ts`, `hackernews.ts`, `url.ts`, `gmail.ts`) are out of scope for this change and keep their existing ID behavior.
 
-## Refresh, repost, and retry rules
+When an adapter has no nonblank `nativeId`, `jobIdentity` falls back to the exact trimmed HTTP(S) posting URL. It does not strip query parameters, rewrite hosts, or otherwise canonicalize URLs because doing so can collapse distinct postings. A URL change can therefore produce a new identity.
 
-Repeated provider identity means the same stored job. Incoming provider fields refresh the record, including title, company, location, URL, description, salary/publication data, source, fit data, and discovery date. The fields `status`, `application`, `applicationDraft`, and `emailSignal` are user/workflow-managed and survive provider refreshes, including concurrent PostgreSQL upserts.
+## Refresh, omitted fields, reposts, and concurrency
 
-The pipeline keeps the last occurrence of each identity during a run, then sends both known and new identities through persistence. The run's `discovered` count and `matched` count still describe new identities; re-imports can refresh provider data without inflating those counts. Dry runs still perform no writes.
+A repeated canonical identity updates the single stored job record instead of creating a duplicate:
 
-A repost with a different native provider ID is a new job identity, even when title/company/URL look similar. The implementation does not infer a link between reposts from descriptive fields. If a provider reuses an ID for a genuinely new posting, the record is treated as an update because the current source data cannot distinguish reuse from a legitimate refresh.
+- Defined incoming provider fields overwrite the stored values. An explicit empty string (`""`) overwrites the existing field.
+- Omitted or `undefined` keys (such as `salary` or `publishedAt`) are stripped before merging, so existing optional fields are preserved rather than cleared.
+- The four workflow-managed fields (`status`, `application`, `applicationDraft`, `emailSignal`) are always preserved from the existing record when present, even when an incoming import supplies defaults such as `status: "discovered"`.
 
-PostgreSQL uses one `INSERT ... ON CONFLICT(id) DO UPDATE` per job inside the existing run transaction. The primary key resolves concurrent insert races. The conflict update reads the locked row's latest application-managed JSON keys and overlays those onto incoming provider data, avoiding a read-before-insert race and preserving workflow state. The local JSON store serializes `saveRun` calls within one Node process and applies the same field merge. It does not coordinate multiple independent processes writing the same JSON file; PostgreSQL is required for that deployment pattern.
+During a pipeline run (`scripts/run-pipeline.ts`), repeated entries for the same identity collapse to the last occurrence. Before Google Sheets sync, `deduped` is merged into `storedJobs` with `mergeProviderJob` so each canonical job is synced once with merged fields. All `deduped` jobs are passed to `saveRun` to refresh existing records and insert new ones, while run metadata (`discovered`, `matched`), `log.info`, and Telegram summaries report `newJobs.length`. Dry runs perform no writes.
+
+A repost published under a different native ID gets a new canonical identity; the pipeline does not infer repost links from descriptive fields. Conversely, if a provider reuses an existing native ID for a different role, it is treated as an update because source data alone cannot distinguish ID reuse from a legitimate refresh.
+
+PostgreSQL uses one atomic `INSERT ... ON CONFLICT(id) DO UPDATE` per job inside the run transaction, computing `(jobpilot_jobs.data || EXCLUDED.data) || COALESCE(...)` against the locked row so concurrent inserts resolve on the primary key while preserving omitted JSON keys and the four workflow keys. The local JSON store serializes `saveRun` calls within a single Node.js process through `localSaveQueue` using `mergeProviderJob`; it does not coordinate concurrent writes across multiple OS processes (use PostgreSQL for multi-process deployments).
 
 ## Existing data and limitations
 
-Existing rows created with the older IDs (for example `remoteok-<id>` or a raw URL hash) are not automatically re-keyed. The new namespaced keys may coexist with those legacy rows and can result in a duplicate visible listing after the next import. No schema migration was needed: the current schema and migration already define `id` as the primary key. No data was migrated or changed as part of this implementation.
+Legacy rows created under earlier ID formats (such as `remoteok-<id>` or raw URL hashes) are not automatically re-keyed or migrated. New canonical keys may coexist with legacy rows and appear as duplicates until legacy entries are removed. No schema migration was needed because `jobpilot_jobs.id` is already the primary key.
 
-Provider IDs are only as reliable as the provider's own behavior. Reused IDs cannot be separated into distinct postings without additional trustworthy provider evidence. Exact URL fallback identity is sensitive to URL changes, and provider scope values must remain stable in configuration to keep identities stable.
+Identity stability relies on provider ID behavior and keeping configured adapter `scope` values stable. Exact URL fallbacks remain sensitive to URL changes.
 
 ## Verification
 
-The focused Vitest suite covers deterministic keys, provider and scope separation, exact URL fallback, invalid inputs, provider-field refresh, preservation of workflow fields, and concurrent local retries. It does not connect to PostgreSQL and does not prove PostgreSQL locking or conflict behavior in a live database.
+The Vitest suite verifies deterministic keys across casing and string/number native IDs, provider and scope separation, exact URL fallback and validation errors, repeat `saveRun` / `readStore` updates preserving omitted and workflow fields, and concurrent local `saveRun` retries. It runs against the local JSON store and does not execute against a live PostgreSQL instance.
 
-Commands run for this implementation:
+Observed verification results:
 
-- `npm test -- --run src/automation/job-identity.test.ts` — passed, 1 test file and 6 tests.
-- `npm run typecheck` — passed (`tsc --noEmit`).
+- `npm test` — passed: 2 test files (`src/config/load-config.test.ts` with 11 tests, `src/automation/job-identity.test.ts` with 6 tests), 17 tests passed, 0 failed.
+- `npm run typecheck` — passed (`tsc --noEmit`, 0 errors).
+- `npm run lint` — passed (`eslint .`, 0 errors).

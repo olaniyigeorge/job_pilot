@@ -7,24 +7,27 @@ const storePath = () => resolve(process.env.JOBPILOT_DATA_DIR?.trim() || "data",
 const userManagedFields = ["status", "application", "applicationDraft", "emailSignal"] as const;
 let localSaveQueue: Promise<void> = Promise.resolve();
 
-/** Refresh source-owned fields while retaining workflow state edited by a person. */
+/** Refresh source-owned fields while retaining omitted optional fields and workflow state. */
 export function mergeProviderJob(
   existing: DiscoveredJob | undefined,
   incoming: DiscoveredJob,
 ): DiscoveredJob {
   if (!existing) return incoming;
+  const definedIncoming = Object.fromEntries(
+    Object.entries(incoming).filter(([, value]) => value !== undefined),
+  );
   const preserved = Object.fromEntries(
     userManagedFields.flatMap((field) =>
       existing[field] === undefined ? [] : [[field, existing[field]]],
     ),
   );
-  return { ...incoming, ...preserved } as DiscoveredJob;
+  return { ...existing, ...definedIncoming, ...preserved } as DiscoveredJob;
 }
 
 const upsertJobSql = `
   INSERT INTO jobpilot_jobs(id,data) VALUES($1,$2)
   ON CONFLICT(id) DO UPDATE SET
-    data = EXCLUDED.data || COALESCE(
+    data = (jobpilot_jobs.data || EXCLUDED.data) || COALESCE(
       (SELECT jsonb_object_agg(key, value)
        FROM jsonb_each(jobpilot_jobs.data)
        WHERE key = ANY(ARRAY['status','application','applicationDraft','emailSignal'])),
@@ -61,11 +64,7 @@ export async function writeStore(store: JobStore): Promise<void> {
     const client = await db.connect();
     try {
       await client.query("BEGIN");
-      for (const job of store.jobs)
-        await client.query(
-          upsertJobSql,
-          [job.id, job],
-        );
+      for (const job of store.jobs) await client.query(upsertJobSql, [job.id, job]);
       for (const run of store.runs)
         await client.query(
           "INSERT INTO jobpilot_runs(id,data,completed_at) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET data=EXCLUDED.data, completed_at=EXCLUDED.completed_at",
