@@ -168,3 +168,4 @@ output/
 *.pdf
 data/
 config/cv_base.json
+*.DS_Store
