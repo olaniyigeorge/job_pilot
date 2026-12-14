@@ -8,7 +8,7 @@ import { discoverJobUrl } from "../src/automation/discovery/url";
 import { discoverApiBoard } from "../src/automation/discovery/api-boards";
 import { discoverGmail, monitorReplies } from "../src/automation/discovery/gmail";
 import { scoreJob } from "../src/automation/matching/score";
-import { readStore, saveRun, updateJob } from "../src/automation/store";
+import { mergeProviderJob, readStore, saveRun, updateJob } from "../src/automation/store";
 import type { DiscoveredJob } from "../src/automation/types";
 import { sendTelegram, syncSheet } from "../src/automation/integrations/google";
 
@@ -160,14 +160,12 @@ async function main() {
 
   const prior = await readStore();
   const known = new Set(prior.jobs.map((job) => job.id));
-  const seenThisRun = new Set<string>();
-  const fresh = discovered.filter((job) => {
-    if (known.has(job.id) || seenThisRun.has(job.id)) return false;
-    seenThisRun.add(job.id);
-    return true;
-  });
-  const deduped = fresh;
-  const matched = deduped.filter((job) => job.status === "shortlisted").length;
+  // Keep the last source occurrence for an identity, so repeated entries refresh consistently.
+  const byIdentity = new Map<string, DiscoveredJob>();
+  for (const job of discovered) byIdentity.set(job.id, job);
+  const deduped = [...byIdentity.values()];
+  const newJobs = deduped.filter((job) => !known.has(job.id));
+  const matched = newJobs.filter((job) => job.status === "shortlisted").length;
   const storedJobs = new Map(prior.jobs.map((job) => [job.id, job]));
   if (!options.dryRun) {
     let emailUpdates = 0;
@@ -187,6 +185,8 @@ async function main() {
         );
       }
     }
+    for (const job of deduped)
+      storedJobs.set(job.id, mergeProviderJob(storedJobs.get(job.id), job));
     if (process.env.JOBPILOT_ENABLE_SHEETS === "true") {
       try {
         const { google_sheet: sheet } = config.boards;
@@ -195,7 +195,7 @@ async function main() {
           sheet.sheet_name,
           sheet.columns,
           sheet.data_start_row,
-          [...storedJobs.values(), ...deduped],
+          [...storedJobs.values()],
         );
       } catch (error) {
         errors.push(`Google Sheets: ${error instanceof Error ? error.message : String(error)}`);
@@ -208,13 +208,13 @@ async function main() {
         startedAt: startedAt.toISOString(),
         completedAt: completedAt.toISOString(),
         status: errors.length
-          ? deduped.length
+          ? newJobs.length
             ? "partial"
             : "failed"
           : skipped > 0
             ? "partial"
             : "success",
-        discovered: deduped.length,
+        discovered: newJobs.length,
         matched,
         skipped,
         errors,
@@ -224,7 +224,7 @@ async function main() {
     if (process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID) {
       try {
         await sendTelegram(
-          `JobPilot run finished: ${deduped.length} new jobs, ${matched} shortlisted, ${emailUpdates} possible replies, ${errors.length} issues.`,
+          `JobPilot run finished: ${newJobs.length} new jobs, ${matched} shortlisted, ${emailUpdates} possible replies, ${errors.length} issues.`,
         );
       } catch (error) {
         logger.warn({ err: error }, "notification failed");
@@ -234,7 +234,7 @@ async function main() {
 
   log.info(
     {
-      discovered: deduped.length,
+      discovered: newJobs.length,
       matched,
       tailored: 0,
       queuedForApproval: 0,
