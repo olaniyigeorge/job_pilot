@@ -199,9 +199,6 @@ JSON, stable, versioned if the schema changes. Protect `/status` and `/applicati
 - **Throughput:** matches → drafts → approved → submitted, posting-to-draft time.
 - **Reliability:** run success %, time-to-alert, LLM cost per run.
 
-
-
-
 ## Implementation plan
 
 1. Foundations and config — underway: keep the TypeScript app, validate configs, maintain dry-run behavior, and make CI reliable.
@@ -209,3 +206,227 @@ JSON, stable, versioned if the schema changes. Protect `/status` and `/applicati
 3. CV tailoring: produce a reviewable tailored CV for shortlisted jobs; resolve the current Windows-only base-CV path so it works in local and CI environments.
 4. Application drafts and approval: add ATS form filling that stops before submission, saves a screenshot, and queues the draft for human approval.
 5. Scheduled runs and monitoring: add scheduled orchestration, then board adapters, email monitoring, optional Google Sheets sync, notifications, and deployment.
+
+---
+
+## Task 1: Provider Job Identity & Safe Upserts (Implementation Snippets)
+
+> Scope: `src/automation/job-identity.ts`, `src/automation/discovery/api-boards.ts`, `src/automation/store.ts`, `scripts/run-pipeline.ts`, `docs/job-identity.md` (with `src/automation/job-identity.test.ts` pre-written in place). Non-API adapters (`rss.ts`, `hackernews.ts`, `url.ts`, `gmail.ts`) are out of scope.
+
+### 1. Canonical Job Identity (`src/automation/job-identity.ts`)
+
+```ts
+import { createHash } from "node:crypto";
+
+export type JobIdentityInput = {
+  provider: string;
+  scope: string;
+  nativeId?: string | number | null;
+  url?: string | null;
+};
+
+/**
+ * Derive a deterministic, fixed-length primary key from stable source identity.
+ * Never hashes mutable fields (title, company, location, description).
+ */
+export function jobIdentity({ provider, scope, nativeId, url }: JobIdentityInput): string {
+  // Normalize namespace fields so casing/whitespace drift never splits one employer board.
+  const p = provider.trim().toLowerCase();
+  const s = scope.trim().toLowerCase();
+  if (!p) throw new Error("provider must not be blank");
+  if (!s) throw new Error("scope must not be blank");
+
+  // Preserve string or numeric native IDs verbatim (trimmed only) before falling back to URL.
+  const id = nativeId == null ? "" : String(nativeId).trim();
+  let key: ["native", string] | ["url", string];
+  if (id) {
+    key = ["native", id];
+  } else {
+    // Keep the exact HTTP(S) URL: stripping query params or rewriting hosts can merge distinct jobs.
+    const raw = typeof url === "string" ? url.trim() : "";
+    if (!raw) throw new Error("requires nativeId or HTTP(S) url");
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      throw new Error("url must be absolute HTTP(S)");
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+      throw new Error("url must be absolute HTTP(S)");
+    key = ["url", raw];
+  }
+
+  // JSON-tuple encoding prevents delimiter-collision ambiguity; SHA-256 bounds DB key length.
+  return `job-${createHash("sha256")
+    .update(JSON.stringify([p, s, ...key]))
+    .digest("hex")}`;
+}
+```
+
+### 2. Scoped API Board Adapters (`src/automation/discovery/api-boards.ts`)
+
+```ts
+// Imports & rawId helper (replaces createHash + idFor)
+import { jobIdentity } from "../job-identity";
+
+// Accept numeric JSON IDs (e.g. Greenhouse) so they do not silently fall back to URL hashes.
+const rawId = (v: unknown) => (typeof v === "string" || typeof v === "number" ? v : undefined);
+```
+
+```ts
+// normalize() fields + canonical id
+  fields: {
+    provider: string;
+    scope: string;
+    nativeId?: string | number;
+    title: string;
+    company: string;
+    location: string;
+    url: string;
+    description: string;
+    published?: string;
+  },
+```
+
+```ts
+    // Scoped canonical key across API adapters (RSS/HN/URL/Gmail stay out of scope).
+    id: jobIdentity({
+      provider: fields.provider,
+      scope: fields.scope,
+      nativeId: fields.nativeId,
+      url: fields.url,
+    }),
+```
+
+```ts
+// Adapter identity fields:
+// RemoteOK:
+provider: "remoteok",
+scope: "global",
+nativeId: rawId(item.id),
+
+// Greenhouse:
+provider: "greenhouse",
+scope: token,
+nativeId: rawId(item.id),
+
+// Ashby:
+provider: "ashby",
+scope: org,
+nativeId: rawId(item.jobId),
+
+// Lever:
+provider: "lever",
+scope: site,
+nativeId: rawId(item.id),
+```
+
+### 3. Safe Two-Layer Merge & Atomic Upserts (`src/automation/store.ts`)
+
+```ts
+const workflowFields = ["status", "application", "applicationDraft", "emailSignal"] as const;
+// Serializes local JSON saveRun writes within one Node process (use Postgres for multi-process).
+let localSaveQueue: Promise<void> = Promise.resolve();
+
+/**
+ * Two-layer merge for provider refreshes:
+ * 1) Overlay defined incoming keys onto existing (omitted/undefined keys survive; explicit "" overwrites).
+ * 2) Re-apply user-managed workflow fields so refreshes never regress application progress.
+ */
+export function mergeProviderJob(
+  existing: DiscoveredJob | undefined,
+  incoming: DiscoveredJob,
+): DiscoveredJob {
+  if (!existing) return incoming;
+  const defined = Object.fromEntries(Object.entries(incoming).filter(([, v]) => v !== undefined));
+  const kept = Object.fromEntries(
+    workflowFields.flatMap((k) => (existing[k] === undefined ? [] : [[k, existing[k]]])),
+  );
+  return { ...existing, ...defined, ...kept } as DiscoveredJob;
+}
+
+// Atomic Postgres upsert: merge incoming onto locked row first, then restore existing workflow keys.
+const upsertJobSql = `
+  INSERT INTO jobpilot_jobs(id,data) VALUES($1,$2)
+  ON CONFLICT(id) DO UPDATE SET
+    data = (jobpilot_jobs.data || EXCLUDED.data) || COALESCE(
+      (SELECT jsonb_object_agg(key, value)
+       FROM jsonb_each(jobpilot_jobs.data)
+       WHERE key = ANY(ARRAY['status','application','applicationDraft','emailSignal'])),
+      '{}'::jsonb
+    ),
+    updated_at = now()`;
+```
+
+```ts
+// Postgres writeStore / saveRun loop:
+for (const job of jobs) await client.query(upsertJobSql, [job.id, job]);
+
+// Local JSON saveRun body:
+const saveLocal = async () => {
+  const store = await readStore();
+  const byId = new Map(store.jobs.map((j) => [j.id, j]));
+  for (const j of jobs) byId.set(j.id, mergeProviderJob(byId.get(j.id), j));
+  store.jobs = [...byId.values()];
+  store.runs = [...store.runs, run].slice(-500);
+  await writeStore(store);
+};
+const next = localSaveQueue.then(saveLocal, saveLocal);
+localSaveQueue = next.catch(() => undefined);
+await next;
+```
+
+### 4. Pipeline Refresh, Pre-Sheet Merge & Accurate Counts (`scripts/run-pipeline.ts`)
+
+```ts
+import { mergeProviderJob, readStore, saveRun, updateJob } from "../src/automation/store";
+```
+
+```ts
+// Collapse in-run duplicates (last occurrence wins) while keeping known jobs for safe refresh.
+const byId = new Map<string, DiscoveredJob>();
+for (const job of discovered) byId.set(job.id, job);
+const deduped = [...byId.values()];
+const newJobs = deduped.filter((job) => !known.has(job.id));
+const matched = newJobs.filter((job) => job.status === "shortlisted").length;
+```
+
+```ts
+// Merge refreshed and new jobs into storedJobs after Gmail updates so Sheets gets 1 row per job.
+for (const job of deduped) storedJobs.set(job.id, mergeProviderJob(storedJobs.get(job.id), job));
+// Pass [...storedJobs.values()] to syncSheet(...).
+// Keep deduped as the 2nd arg to saveRun(...), and use newJobs.length for status, discovered, Telegram, and log.info.
+```
+
+### 5. Architecture & Verification Doc (`docs/job-identity.md`)
+
+```markdown
+# Provider Job Identity & Safe Upserts
+
+## Canonical Key
+
+- Format: `job-<sha256(JSON([provider, scope, "native"|"url", value]))>` stored in `jobpilot_jobs.id`.
+- `provider`/`scope` are trimmed & lowercased; string/number `nativeId` is trimmed intact. Mutable fields (`title`, `company`, `location`, `description`) are never hashed.
+- API scopes (`src/automation/discovery/api-boards.ts`): RemoteOK (`remoteok`/`global`/`item.id`), Greenhouse (`greenhouse`/`board_token`/`item.id`), Ashby (`ashby`/`organization`/`item.jobId`), Lever (`lever`/`site`/`item.id`).
+- Out of scope: `rss.ts`, `hackernews.ts`, `url.ts`, `gmail.ts`.
+- Fallback: exact trimmed HTTP(S) URL only when `nativeId` is absent (no query stripping or host rewriting).
+
+## Upsert & Concurrency Rules
+
+- Defined incoming fields overwrite existing values (explicit `""` overwrites).
+- Omitted/`undefined` keys (`salary`, `publishedAt`) and the 4 workflow fields (`status`, `application`, `applicationDraft`, `emailSignal`) are preserved from the existing row.
+- Postgres: atomic `INSERT ... ON CONFLICT(id) DO UPDATE` via `(jobpilot_jobs.data || EXCLUDED.data) || COALESCE(...)` inside the run transaction.
+- Local JSON: single-process serialization via `localSaveQueue` (use Postgres for multi-process concurrency).
+- Pipeline merges `deduped` into `storedJobs` before Sheets sync, persists `deduped`, and reports `newJobs.length`.
+
+## Limitations
+
+- Legacy IDs (`remoteok-<id>`, raw URL hashes) are not migrated and may coexist with canonical keys.
+- Reposts with a new native ID create a new record; reused provider IDs are treated as updates.
+
+## Verification (Local Store Only — No Live Postgres)
+
+- `npm test` — passed (2 files, 16 tests).
+- `npm run typecheck` — passed (0 errors).
+- `npm run lint` — passed (0 errors).
+```
