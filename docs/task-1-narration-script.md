@@ -2,7 +2,9 @@
 
 Read only the quoted lines. The times track cumulative speaking and demonstration time. Pause this clock for coding. The [recording kit](task-1-recording-kit.md) budgets 55 minutes overall, including 17 minutes of typing. Keep typing below 35% of the actual take.
 
-## 00:00–01:00 · Open the clean branch
+**Before recording** — Open the job_pilot folder on develop in Cursor. Use one new terminal at the repository root, where package.json and docs are visible. Check `node -v` (22 or newer) and `ls docs/task-1-inputs`. If dependencies are missing, run `npm ci`. Set a masked Postman Bearer variable to `demo-only`. The session script changes environment variables for this terminal. Close it after the demo.
+
+## 00:00–01:00 · Open the pipeline
 
 Read the approved goal from Studio, then open the pipeline.
 
@@ -12,17 +14,24 @@ Read the approved goal from Studio, then open the pipeline.
 
 ## 01:00–02:30 · Show the stale title
 
-Run from the prepared recording repo. For a regular develop checkout, replace both occurrences of `source ../inputs/session.sh` with `source ./docs/task-1-inputs/session.sh`. Keep both replays in the same terminal. Sourcing again starts a fresh store.
+Run each block separately. The first line loads the two shell functions and selects a fresh temporary JSON store. It normally prints nothing. Keep this terminal open and source the script only once for this pair of runs.
 
 ```sh
-source ../inputs/session.sh
+source ./docs/task-1-inputs/session.sh
 replay Engineer 42
 inspect_store
+```
+
+> I'm sending a synthetic RemoteOK listing through the real pipeline. Engineer is the title and 42 is the provider ID. The top table shows one stored job, remoteok-42. The bottom table shows that the first run found one new job.
+
+```sh
 replay Senior 42
 inspect_store
 ```
 
-> This is a synthetic RemoteOK response going through the real pipeline. I changed the title to Senior and kept ID 42. The second run reports zero new jobs, which makes sense. But the stored title still says Engineer.
+> I've changed only the title. The bottom table now shows two runs. The second found zero new jobs and reported zero errors. That's expected for an existing ID. Look at the top table, though. It still says Engineer. That's the update we lost.
+
+**Reading the logs** — `boards: 2` counts the two configured RemoteOK filters. Both see the same synthetic listing. `dryRun: false` allows local writes. `discovered` in a run counts new IDs, while `status: discovered` in a job describes its workflow stage. `matched: 0` means no new shortlist. The tailoring and approval counters are zero in this CLI. The two INFO process numbers identify separate executions. Neither number is the job ID.
 
 Point to `known.has` in scripts/run-pipeline.ts and the local filter in src/automation/store.ts.
 
@@ -30,7 +39,7 @@ Point to `known.has` in scripts/run-pipeline.ts and the local filter in src/auto
 
 ## 02:30–04:00 · Write the failing test
 
-Create `src/automation/job-identity.test.ts` from `../inputs/fixtures.ts.txt`. Add the Vitest and store imports. Start with a shared literal ID. Use the retry setup below or call saveRun directly.
+Create `src/automation/job-identity.test.ts` from `./docs/task-1-inputs/fixtures.ts.txt`. Add `it`, `expect` and `describe` to the Vitest import and import `readStore` and `saveRun` from `./store`. Start with a shared literal ID. Use the retry setup below or call saveRun directly.
 
 > I've prepared the sample records and temporary store. I'll write the assertions now. The first job is applied. The second payload changes the title and description, omits salary and sends conflicting notes.
 
@@ -98,34 +107,49 @@ Merge into storedJobs after Gmail monitoring. Pass only its values to syncSheet.
 
 ## 13:30–15:45 · Replay and inspect
 
-Start a fresh local store to separate legacy IDs. Keep the same terminal through server startup.
+Run the checks first. Fix any failures before continuing.
 
 ```sh
 npm test && npm run typecheck && npm run lint
-source ../inputs/session.sh
+```
+
+Source once again here. This separates the old remoteok-42 row from the new key format. Pause at each table.
+
+```sh
+source ./docs/task-1-inputs/session.sh
 replay Engineer 42
 inspect_store
 replay Senior 42
 inspect_store
+```
+
+If the output agrees, point to the same job- key in both tables.
+
+> The run counts are still one and zero. This time the single stored row changed from Engineer to Senior. That's how I know the refresh reached storage.
+
+```sh
 shasum "$JOBPILOT_DATA_DIR/jobpilot.json"
 replay Senior 43 --dry-run
 shasum "$JOBPILOT_DATA_DIR/jobpilot.json"
 replay Senior 43
 inspect_store
+```
+
+> The two checksums match, so the dry run left the file unchanged. When I saved ID 43, it created a second row at the same URL. The run history now reads one, zero, one.
+
+Start the server in this same terminal so it reads the store you just inspected.
+
+```sh
 npm run dev -- --hostname 127.0.0.1
 ```
 
-Use these lines only if the output agrees.
-
-> The key stayed the same, the title changed to Senior and the second run counted zero new jobs. The checksums match across the dry run. Saving ID 43 created a second row at the same URL.
-
-Open Chrome at `/api/health` and send the masked Bearer GET to `/api/jobs` in Postman using the displayed local port.
+Open `http://127.0.0.1:3000/api/health` in Chrome. In Postman send `GET http://127.0.0.1:3000/api/jobs` with the masked Bearer variable. Use the port printed by the server if it differs. Compare both IDs, then stop the server with Ctrl+C.
 
 > The server is responding. I can match the two IDs in Postman to the two records in the local store.
 
 ## 15:45–17:00 · Document and close
 
-Write `docs/job-identity.md` with the key, four scopes, merge rules, limitations and observed checks. Show `git status --short` and `git diff --check`. Point to the three new and three modified files.
+Write `docs/job-identity.md` with the key, four scopes, merge rules, limitations and observed checks. Show the three new and three modified files in Cursor Source Control.
 
 > The same provider ID now refreshes the listing and keeps the application. A new ID creates a separate job. If a provider reuses an ID, we treat it as an update. Legacy keys still need migration.
 
@@ -135,7 +159,7 @@ Write `docs/job-identity.md` with the key, four scopes, merge rules, limitations
 
 ## Copyable support · off the narration clock
 
-These are the prepared input fragments. Write the business rules and assertions on camera. For the same structure as [PR #2](https://github.com/olaniyigeorge/job_pilot/pull/2), inline the small helpers at their call sites.
+These fragments are in `./docs/task-1-inputs/` alongside fixtures.ts.txt. Write the business rules and assertions on camera. For the same structure as [PR #2](https://github.com/olaniyigeorge/job_pilot/pull/2), inline the small helpers at their call sites.
 
 ### retry.ts.txt
 

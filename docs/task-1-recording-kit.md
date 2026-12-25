@@ -4,33 +4,21 @@ Use [the spoken script](task-1-narration-script.md) for rehearsal. Keep both gui
 
 ## Ready for this take
 
-Open `~/jobpilot-take-1/job_pilot` in Cursor. The baseline and dependencies are already prepared. The sibling inputs folder contains only support materials. The older task branch in the original workspace already has a solution. Keep that workspace and the PR closed during the take.
-
-## Prepare another take
-
-Open a separate, clean copy of the main baseline at 407b683. The preparation script creates a new directory, a local task branch and a sibling inputs folder. It leaves your existing branches alone. From the original repo, use a fresh path for each take.
-
-```sh
-sh docs/prepare-task-1.sh "$HOME/jobpilot-take-2"
-cd "$HOME/jobpilot-take-2/job_pilot"
-npm ci
-npm test && npm run typecheck && npm run lint
-git status --short --branch
-```
+Use the job_pilot checkout on develop with the terminal at its root. The narration uses `source ./docs/task-1-inputs/session.sh` throughout. Keep the PR closed during the take.
 
 Use Node 22 or newer. Open only the new job_pilot folder in Cursor. Check that the three new output files are absent, the plan ends with the roadmap, and Git shows no changes. Close tabs, clear terminal history from view and disable AI, autocomplete and inline suggestions. Keep the approved goal available. Use a local Postman request with a masked Bearer variable set to the disposable value `demo-only`. No personal .env, production integrations or real credentials are needed.
 
 ## Input boundary
 
-Declare the following support alongside the starting repo if permitted by the approved input list. The helpers live **outside** the six outputs. Explain them when first used. If the input list is fixed, use only approved materials. A real configured RemoteOK feed can vary, so rely on the controlled store test for changed-field evidence in that case.
+Declare the following support alongside the starting repo if permitted by the approved input list. The helpers live in `./docs/task-1-inputs/` and are separate from the six outputs. Explain them when first used. If the input list is fixed, use only approved materials. A real configured RemoteOK feed can vary, so rely on the controlled store test for changed-field evidence in that case.
 
-- `../inputs/fixtures.ts.txt` contains plain job and run builders, temporary storage and cleanup. Bring it into the new test file on camera. There are no assertions, expected outcomes or production changes in it.
+- `./docs/task-1-inputs/fixtures.ts.txt` contains plain job and run builders, temporary storage and cleanup. Bring it into the new test file on camera. There are no assertions, expected outcomes or production changes in it.
 - `retry.ts.txt` supplies two deferred saves. Choose their order and write every assertion on screen.
 - `identity.ts.txt` supplies an input type and digest. Write the namespace, validation, fallback, tuple and key format live.
 - `adapter.ts.txt` supplies a primitive value check. Choose and wire all four scopes and native IDs live.
 - `store.ts.txt` supplies a field filter and INSERT prefix. Implement ownership, SQL conflict handling and serialization live.
-- `../inputs/feed.mjs` supplies a synthetic RemoteOK response to the CLI. Both enabled RemoteOK filters accept the listing. The same URL can carry different IDs. You choose titles and IDs on screen.
-- `../inputs/session.sh` selects disposable JSON storage, disables external integrations and provides commands to run the real pipeline and display stored rows. Each time you source it you get a fresh data directory. Use the same terminal for the post-change runs and dev server.
+- `./docs/task-1-inputs/feed.mjs` supplies a synthetic RemoteOK response to the CLI. Both enabled RemoteOK filters accept the listing. The same URL can carry different IDs. You choose titles and IDs on screen.
+- `./docs/task-1-inputs/session.sh` selects disposable JSON storage, disables external integrations and provides commands to run the real pipeline and display stored rows. Each time you source it you get a fresh data directory. Use the same terminal for the post-change runs and dev server.
 
 If using clipboard transfer, copy only the listed support blocks or reuse lines you just wrote in the editor. Leave all decisions and executable assertions for the recording. Do not bring in a completed solution with artificial gaps. If fixtures are unavailable, build one minimal job and run inline using the existing types.
 
