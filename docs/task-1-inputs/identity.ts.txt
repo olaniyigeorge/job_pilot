@@ -1,0 +1,11 @@
+import { createHash } from "node:crypto";
+
+export type JobIdentityInput = {
+  provider: string;
+  scope: string;
+  nativeId?: string | number | null;
+  url?: string | null;
+};
+
+const digest = (parts: readonly string[]) =>
+  createHash("sha256").update(JSON.stringify(parts)).digest("hex");

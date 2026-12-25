@@ -1,241 +1,199 @@
-# Task 1 Full Spoken Narration Script (Low-Typing / Copy-From-Plan Flow)
+# JobPilot recording script · 55 minutes · hard stop 59:59
 
-> Target runtime: **35:00–40:00** (hard cap **59:59**) · **Typing share: ~15–20% (well under the 35% SWE limit)** · Epilogue: **≤ 4:00** · Approved apps (all 3 touched): **Grok Build (Cursor)** (primary), **Google Chrome** (confirm server is up), **Postman** (hit `/api/jobs` to verify canonical IDs)
+Rehearse with the recording kit. Read the approved goal exactly as displayed in Studio. The wording below comes from the idea transcript. Use the rest as speaking cues and describe the results you actually see.
+
+**Typing target is 17 minutes total.** At 55 minutes, 35% is 19:15. Even at 59:59 keep typing under 21 minutes (20:59 in whole seconds). Count commands and corrections. Check the actual ratio in rehearsal. All blocks below also exist separately under ../inputs. Use only the support files on camera, keeping these prompts outside the inputs.
+
+## 00:00–02:00 · Open with the goal
+
+> I will extend on existing job-ingestion codebase by defining and implementing how provider records map to canonical jobs. I will produce an implementation that makes writes safe under concurrent retries, preserves legitimate updates and enforces a chosen identity rule across updates and job reposts.
+
+Open Cursor and run `git status --short --branch` and `git log -1 --oneline`. Show the empty change list and the task branch based on main. Open the discovery phase of docs/implementation_plan.md.
+
+> Imagine I've applied for a role. Tomorrow the employer changes its title. I want to see the new title and keep my application. If the employer posts another opening under a different ID, I want to see both. I'll use those two cases to check the result.
+
+## 02:00–07:00 · Make the stale title visible
+
+Show the sibling inputs folder, briefly open feed.mjs and session.sh, then use Cursor's terminal in the new repo.
+
+> I've supplied a small synthetic feed and a disposable local store. I control the listing ID and title. The existing adapter, scoring, pipeline and persistence code all run here. Both RemoteOK filters can return this listing.
+
+```sh
+source ../inputs/session.sh
+replay Engineer 42
+inspect_store
+replay Senior 42
+inspect_store
+```
+
+Compare the two titles and counts. On the baseline, remoteok-42 still says Engineer after the second run. If errors are nonzero, inspect the error first.
+
+> Zero new jobs is the right count. The stale title is the bug. Let's see where the update disappears.
+
+In scripts/run-pipeline.ts find `known.has`. Follow `fresh` to `saveRun`. In store.ts point to the local filter, the database DO NOTHING and the full replacement in writeStore. In types.ts select the workflow fields.
+
+> The pipeline drops known IDs, and the store has its own filter. Fixing one leaves the other in place. Replacing the whole row would also lose my application. I'll capture the desired behavior before changing either path.
+
+## 07:00–12:00 · Write the failing test
+
+Create src/automation/job-identity.test.ts. Open ../inputs/fixtures.ts.txt and transfer only its contents. Show richJob and useTempStore.
+
+> I prepared the sample records and temporary directory cleanup. I'm going to define what we expect from two imports now.
+
+Add `it` and `expect` to the Vitest import and import readStore and saveRun from ./store. Copy the run setup from retry.ts.txt. It returns two functions without executing either one.
+
+```ts
+async function loadPair(first: DiscoveredJob, second: DiscoveredJob) {
+  await useTempStore();
+  const start = () => saveRun(makeRun("r1"), [first]);
+  const refresh = () => saveRun({ ...makeRun("r2"), discovered: 0 }, [second]);
+  return { start, refresh };
+}
+```
+
+Write the test and decide the execution order live.
+
+1. Set first to richJob("42"). Inspect its applied status, notes, draft, salary and interview signal.
+2. Build second using makeJob with the same id, title "Senior", status "discovered", salary undefined and conflicting application notes. Destructure start and refresh from await loadPair(first, second). Await start(), then await refresh().
+3. Read the store. Assert one job and two runs. Match the saved job against the relevant properties from first, changing only the expected title. With these fixtures, `toMatchObject({ ...first, title: "Senior" })` works because the other source values agree.
+4. Run `npm test -- job-identity`. Locate the title mismatch. A missing import or syntax error needs fixing before this demonstrates the bug.
+
+> The test calls storage directly. That isolates the second filter even while the pipeline still drops updates. I'll keep this failure visible while I define what the same ID means.
+
+## 12:00–20:00 · Decide identity one rule at a time
+
+In api-boards.ts show the string helper and the Greenhouse ID expression. A numeric 42 becomes an empty suffix in the prefixed ID. The prefix is truthy, so the generic URL fallback never runs for that value.
+
+> Board A and board B can both send 42. A provider prefix alone leaves those records indistinguishable. Titles can change and two openings can have the same title.
+
+Create src/automation/job-identity.ts. Copy the input type and generic digest from identity.ts.txt.
+
+```ts
+import { createHash } from "node:crypto";
+
+export type JobIdentityInput = {
+  provider: string;
+  scope: string;
+  nativeId?: string | number | null;
+  url?: string | null;
+};
+
+const digest = (parts: readonly string[]) =>
+  createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+```
+
+Write the exported jobIdentity function live, pausing at each decision.
+
+- Accept provider, scope, optional string or numeric nativeId and optional URL. Trim and lowercase the two namespace fields and reject either blank.
+- Convert the ID with `String(nativeId ?? "").trim()`. Explain why numeric zero survives. Keep ID case. When present, choose the native tag and skip URL parsing.
+- Otherwise trim the URL, parse with new URL and require http: or https:. Use the trimmed original as the value. Show how two query values could identify different jobs.
+- Choose the tuple order live. Pass provider, scope, kind and value to digest as one array. Prefix the result with job-.
+
+> The scope separates accounts. The kind separates IDs from URLs. JSON keeps the component boundaries clear even when values contain punctuation. The digest keeps the key a fixed size.
+
+Import jobIdentity in the test. Write a small base input for Greenhouse, Acme, 42. Use object spreads to vary one field per assertion. Show equality for whitespace, namespace case and "42", inequality for another account, provider and native ID. Test equal trimmed fallback URLs, different queries, and a bad URL ignored with a native ID. Check blank namespaces, missing identity, relative and file URLs throw. Run the helper tests by name using `npm test -- job-identity -t jobIdentity` if their titles include jobIdentity. Keep the store test separate.
+
+## 20:00–25:00 · Connect the four adapters
+
+Replace idFor and the crypto import in api-boards.ts. Copy the narrow conversion from adapter.ts.txt and explain which numeric case it fixes.
+
+```ts
+const rawId = (value: unknown) =>
+  typeof value === "string" || typeof value === "number" ? value : undefined;
+```
+
+Choose how each adapter will call it. Leave the text helper alone. Change normalize's fields.id to provider, scope and optional nativeId. Call jobIdentity with those fields and the listing URL. If the input shape matches, `jobIdentity(fields)` is sufficient.
+
+> I'll choose the scope from the same board configuration used to request the listing. That way changing the board's display name won't split the record.
+
+Edit the first mapping, duplicate that structure within the editor, then choose the other three scopes and ID fields while pointing at their request URLs.
+
+| Provider | Scope expression | Value passed to rawId |
+|---|---|---|
+| remoteok | "global" | item.id |
+| greenhouse | token | item.id |
+| ashby | org | item.jobId |
+| lever | site | item.id |
+
+Search for idFor and the old prefixes. Check for an unused URL variable. Keep RSS, Hacker News, direct URL and Gmail adapters unchanged.
+
+## 25:00–38:00 · Make both persistence paths safe
+
+**25–30 · Local merge.** In store.ts copy the generic field filter and existing INSERT prefix from store.ts.txt.
+
+```ts
+const definedFields = (job: DiscoveredJob) =>
+  Object.fromEntries(Object.entries(job).filter(([, value]) => value !== undefined));
+
+const jobInsert = "INSERT INTO jobpilot_jobs(id,data) VALUES($1,$2)";
+```
+
+Write mergeProviderJob live. Return the incoming job on first insert. Use definedFields on incoming, overlay defined values on the stored job, then restore existing status, application, applicationDraft and emailSignal when present. Use the type definition to select those names.
+
+> An omitted salary tells me nothing. An explicit empty string is a value. The incoming status is a discovery default, and the existing applied status belongs to the user.
+
+Replace the local known filter with a Map seeded from store.jobs. For each incoming job merge against the current map entry and set it by ID. Keep the run history cap and existing writeStore call. Rerun `npm test -- job-identity` and inspect the original failing test.
+
+**30–34 · Overlap.** Duplicate your own sequential test. Change the name, use two distinct run IDs and replace the sequential awaits with Promise.all over start() and refresh(). Keep the one-row, two-run, title and workflow checks. Wrap the whole local read, merge and write in an async function. Chain it to a module-level resolved promise. Await the actual operation and give the queue a recovered tail so later saves can proceed after a failure. Run the tests again.
+
+> Two calls can read the same starting file. Renaming a temporary file alone can't protect that whole sequence. I'm serializing saveRun inside one process. This test exercises overlapping calls with distinct runs. It doesn't establish exactly-once run logging or safety across processes.
+
+**34–38 · Database.** Show jobpilot_jobs.id in migrations/001_jobpilot_store.sql and src/automation/database.ts. In store.ts start a template literal with `${jobInsert}` and use it to build the shared upsert statement. Type the conflict rule live.
+
+> Two workers could both see an empty result before either inserts. The primary key will resolve that conflict. I'll merge against the row PostgreSQL has at write time.
+
+Start with stored data concatenated with EXCLUDED.data. Use jsonb_each on the stored document, filter to the four workflow keys, aggregate with jsonb_object_agg and coalesce to an empty JSONB object. Concatenate that object last. Keep updated_at. Use the statement for both job inserts. Show BEGIN, the run insert, COMMIT and ROLLBACK. Leave updateJob alone so explicit workflow changes still work.
+
+Before leaving the tests, add a repost case with a shared URL, IDs 0 and 1 and separate saves. Assert that numeric 0 and string "0" give the same key even with a changed URL. Check that the first row stays applied and the second starts discovered. Use separate runs reporting one new job each.
+
+## 38:00–43:00 · Separate updates from counts
+
+Return to the original known filter. Replace seenThisRun and fresh with a Map keyed by job.id. Keep the last occurrence, take the values as deduped and derive newJobs by excluding known IDs. Compute matched from newJobs.
+
+> If two filters returned 42, I need one write. If yesterday's store already contains 42, I still need that write, but it adds zero to the new-job count.
+
+Import mergeProviderJob. After Gmail updates, merge deduped into storedJobs before Sheets sync. Pass only storedJobs values to Sheets. Show the dry-run guard. Keep deduped as the saveRun payload. Inspect each count in run status, discovered, Telegram and terminal logging. Use newJobs.length where the value means new jobs.
+
+## 43:00–50:00 · Prove the change
+
+Run the checks and read the actual output. Resolve failures before claiming success.
+
+```sh
+npm test && npm run typecheck && npm run lint
+```
+
+Source the session once more for a clean store. Explain that legacy IDs have no migration. Repeat the same two calls from the opening. Keep this terminal and directory for the remaining steps.
+
+```sh
+source ../inputs/session.sh
+replay Engineer 42
+inspect_store
+replay Senior 42
+inspect_store
+shasum "$JOBPILOT_DATA_DIR/jobpilot.json"
+replay Senior 43 --dry-run
+shasum "$JOBPILOT_DATA_DIR/jobpilot.json"
+replay Senior 43
+inspect_store
+npm run dev -- --hostname 127.0.0.1
+```
+
+Pause after each inspection. Look for one stable key with a changed title, counts 1 then 0, identical checksums around dry-run, then a second key and one new job. Check the errors column. If a result differs, trace the payload and rerun.
+
+> The title is the evidence that the refresh reached storage. Changing only the native ID tests the repost rule, even though the URL stayed the same.
+
+Use the actual server port. In Chrome open http://127.0.0.1:3000/api/health. In Postman send the masked Bearer GET to http://127.0.0.1:3000/api/jobs. Compare both IDs and titles with the terminal. For a 401 check the disposable Postman variable. For an empty list check the server inherited the same data directory. Stop the server with Ctrl+C.
+
+## 50:00–53:00 · Write the handoff
+
+Create docs/job-identity.md in your own words. Write a short paragraph each for the key and four scopes, refresh ownership, reposts and limitations, then add the actual commands and results. Include legacy coexistence, URL changes without IDs, ambiguous reused IDs, the local queue boundary and whether live PostgreSQL was exercised. Run `git status --short` and `git diff --check`. Show the three modified and three new files. Inspect any extra change separately.
+
+## 53:00–55:00 · Close with the evidence
+
+Keep the test output and API comparison visible. Adapt the following to what passed.
+
+> At the start, changing Engineer to Senior left the old title in storage. Now I can point to the same key with the new title. The repeat counted zero new jobs. Changing the provider ID gave me a second record.
 >
-> **How this keeps typing < 35%:**
->
-> 1. `docs/implementation_plan.md` (an input file in the repo) contains the existing `## Implementation plan` plus the Task 1 reference snippets right beneath it—so you open it side-by-side, copy larger blocks directly from the plan, and spend your camera time **explaining the code, invariants, and edge cases**.
-> 2. `src/automation/job-identity.test.ts` is **already pre-written in place**—do **not** type or paste it; simply open it, explain that the tests are pre-written, walk through what each test verifies, and run `npm test`.
+> The local tests cover overlapping saves and preservation of application state. I reviewed the PostgreSQL conflict path against the existing primary key. I haven't exercised competing database workers here. A provider that reuses an ID still looks like an update, and existing legacy rows would need a separate migration.
 
----
-
-## `00:00–01:00` — Start Recording & Display Goal Verbatim
-
-### Beat 0.1 (`00:00–01:00`) — Goal Text Editor
-
-- **Action:** Click **Start Recording**. Display your goal text file in the text editor on screen and read it verbatim.
-- **Speak:**
-  > _(Read your goal document verbatim from the text editor on screen—keep this under 60 seconds.)_
-
----
-
-## `01:00–04:00` — Open Grok Build (Cursor), Open Files Side-by-Side, Problem Overview & Fix Plan
-
-### Beat 0.2 (`01:00–01:40`) — Launch Grok Build & Open All Working Files Side-by-Side
-
-- **Action:** Move cursor to the left side of the screen, click **Grok Build (Cursor)** (no pre-opened files). Open integrated terminal (`Ctrl+\``) and run:
-  ```bash
-  touch src/automation/job-identity.ts docs/job-identity.md && cursor docs/implementation_plan.md src/automation/job-identity.ts src/automation/job-identity.test.ts src/automation/discovery/api-boards.ts src/automation/store.ts scripts/run-pipeline.ts docs/job-identity.md
-  ```
-- **Speak:**
-  > "Now I'll move over to the left side of the screen and open Grok Build—our main editor and terminal app for this task. I'm opening the integrated terminal and running one command to create the two new files (`job-identity.ts` and `docs/job-identity.md`) and open our `implementation_plan.md`, our pre-written test suite, and all target implementation files side by side."
-
-### Beat 0.3 (`01:40–02:55`) — Show `docs/implementation_plan.md` + Problem Statement + ≤ 20-Second Overview
-
-- **Action:** Stay on `docs/implementation_plan.md` scrolled to `## Implementation plan` (lines 205–211) and the Task 1 section directly beneath it.
-- **Speak:**
-  > "Looking at `implementation_plan.md` here—right now in JobPilot, we have a real data-integrity problem with how discovered jobs are identified and saved. Today, provider job IDs are built inconsistently—some use simple prefixes like `remoteok-<id>`, some fall back to raw URL hashes, and numeric IDs like Greenhouse's get dropped completely. On top of that, when the pipeline re-runs, `saveRun` either ignores existing records with `ON CONFLICT DO NOTHING`—meaning job descriptions and titles never refresh—or a naive overwrite risks wiping out user-managed workflow state like `status`, application notes, drafts, and email signals.
-  >
-  > In twenty seconds, the whole issue is three broken links: fragile unscoped IDs in the API adapters, unsafe or skipped upserts in the store, and duplicate Google Sheets rows plus inflated new-job counts in the pipeline."
-
-### Beat 0.4 (`02:55–04:00`) — Fix Plan (Single-Pass Walkthrough)
-
-- **Action:** Glance across the open tabs as you describe the order.
-- **Speak:**
-  > "So our goal today is to implement deterministic, scoped canonical job identities across our four API board adapters, build safe two-layer upserts for both Postgres and the local JSON store that preserve omitted optional fields and all four workflow fields, and keep pipeline deduplication and reporting accurate.
-  >
-  > Here's our single-pass plan:
-  >
-  > 1. Implement `job-identity.ts` first from our implementation plan so every other file has the canonical helper ready.
-  > 2. Walk through the pre-written Vitest suite already in place in `job-identity.test.ts` so we know every invariant we're proving.
-  > 3. Step through `api-boards.ts` (plus a quick look at `rss.ts` to confirm non-API adapters stay out of scope), `store.ts`, and `run-pipeline.ts`—confirming each bug in place and applying the fix directly.
-  > 4. Run `npm test`, `npm run typecheck`, and `npm run lint`, document observed results in `docs/job-identity.md`, then verify the live server in Google Chrome and inspect the new canonical IDs via `/api/jobs` in Postman."
-
----
-
-## `04:00–07:30` — File 1: `src/automation/job-identity.ts` (Copy from Plan & Explain · 3.5 min)
-
-### Beat 1.1 (`04:00–05:00`) — Copy Snippet from `docs/implementation_plan.md` into `job-identity.ts`
-
-- **Action:** From `docs/implementation_plan.md` (§1), copy the `job-identity.ts` snippet, paste into `src/automation/job-identity.ts`, and save (`Cmd+S`).
-- **Speak:**
-  > "Let's start with `job-identity.ts`. I'll pull our canonical helper from `implementation_plan.md` into `src/automation/job-identity.ts` and walk through every guard and design decision."
-
-### Beat 1.2 (`05:00–07:30`) — Line-by-Line Architecture Explanation (Zero Typing!)
-
-- **Action:** Highlight each block in `src/automation/job-identity.ts` with the cursor as you explain it.
-- **Speak:**
-  > "First, `JobIdentityInput` takes `provider`, `scope`, an optional `nativeId` accepting either `string` or `number`, and an optional fallback `url`.
-  >
-  > Inside `jobIdentity`, we normalize only `provider` and `scope` by trimming and lowercasing them, and fail fast if either is blank—so casing or whitespace differences never split an employer board. Notice we never hash mutable descriptive fields like title, company, location, or description.
-  >
-  > Next, we coerce `nativeId` to a trimmed string while keeping its exact digits and casing. If `id` is non-blank, we tag the tuple as `['native', id]` and ignore `url`. Only when `nativeId` is absent do we fall back to `url`, validating it parses as an absolute `http:` or `https:` URL—rejecting relative paths or `file://` URLs—and preserving the exact trimmed URL without stripping query parameters, since query params can distinguish real postings.
-  >
-  > Finally, `JSON.stringify([p, s, ...key])` prevents delimiter-collision ambiguity, and SHA-256 produces a predictable fixed-length `job-<64-hex>` primary key."
-
----
-
-## `07:30–10:30` — File 2: Pre-Written `src/automation/job-identity.test.ts` (Walk Through in Place · 3 min)
-
-- **Action:** Click `src/automation/job-identity.test.ts` (already pre-written in place—do **not** type or edit it). Scroll cleanly through the three sections while explaining.
-- **Speak:**
-  > "Our test suite in `job-identity.test.ts` is already pre-written in place so we can focus on verifying behavior rather than typing boilerplate. Let's walk through what it covers before we wire up the adapters and store:
-  >
-  > At the top, we have compact helpers: `makeJob` for a baseline job, `richJob` which populates optional provider fields (`salary`, `publishedAt`) plus all four user-managed workflow fields (`status`, `application`, `applicationDraft`, and `emailSignal`), and `useTempStore` + `afterEach` to run every test against an isolated temporary `JOBPILOT_DATA_DIR` with `DATABASE_URL` unset.
-  >
-  > The `describe('jobIdentity')` block proves determinism across casing and string/number `nativeId`, separation across providers and employer scopes, exact HTTP(S) URL fallback only when `nativeId` is absent, and validation errors for blank namespaces, missing ID/URL, relative paths, and non-HTTP schemes.
-  >
-  > The `describe('saveRun upsert')` block proves our persistence layer end-to-end through `saveRun` and `readStore`: first, a repeat `saveRun` changing `title`/`description`, sending `status: 'discovered'`, and omitting `salary`, `publishedAt`, and workflow fields must keep `store.jobs` at length 1, `store.runs` at length 2, and preserve all omitted and workflow fields; second, concurrent `Promise.all([saveRun(...), saveRun(...)])` retries must still yield one canonical record with preserved fields and two run entries."
-
----
-
-## `10:30–15:30` — File 3: `src/automation/discovery/api-boards.ts` + Quick `rss.ts` Peek (5 min)
-
-### Beat 3.1 (`10:30–11:15`) — Confirm the Bug in `api-boards.ts`
-
-- **Action:** Click `api-boards.ts`. Highlight line 6 (`string`), line 13 (`idFor`), and line 123 (`greenhouse-${string(item.id)}`).
-- **Speak:**
-  > "Moving to `api-boards.ts`, let's confirm the bug directly in the code. On line 6, `string(value)` returns `''` whenever `value` isn't a JS string—so numeric JSON IDs like Greenhouse's `item.id` get dropped completely and degrade to `greenhouse-` or raw URL hashes. And none of these adapters include a tenant scope."
-
-### Beat 3.2 (`11:15–14:45`) — Copy Snippets from `docs/implementation_plan.md` (§2) & Apply
-
-- **Action:** Copy the §2 snippets from `docs/implementation_plan.md` into `api-boards.ts` (minimal typing!):
-  1. Replace `createHash` import with `import { jobIdentity } from "../job-identity";`, remove `idFor`, add `rawId`.
-  2. Update `normalize` fields (`provider`, `scope`, `nativeId`) and `id: jobIdentity(...)`.
-  3. Update the four adapter `id:` blocks:
-     - RemoteOK: `provider: "remoteok", scope: "global", nativeId: rawId(item.id),`
-     - Greenhouse: `provider: "greenhouse", scope: token, nativeId: rawId(item.id),`
-     - Ashby: `provider: "ashby", scope: org, nativeId: rawId(item.jobId),`
-     - Lever: `provider: "lever", scope: site, nativeId: rawId(item.id),`
-  4. Save (`Cmd+S`).
-- **Speak while applying & explaining:**
-  > "I'll pull the §2 updates from our implementation plan into `api-boards.ts`. Dropping `createHash` and `idFor`, we bring in `jobIdentity` and add `rawId`, which accepts both `string` and `number` so numeric IDs survive intact.
-  >
-  > In `normalize`, we take `provider`, `scope`, and optional `nativeId`, and delegate to `jobIdentity` with `fields.url` as fallback. Then we wire each of the four API boards with its real tenant scope: RemoteOK uses `'global'`, Greenhouse uses the employer's `board_token`, Ashby uses `org` with `rawId(item.jobId)`, and Lever uses the company `site` slug."
-
-### Beat 3.3 (`14:45–15:30`) — Quick Glance at `rss.ts` (Out-of-Scope Confirmation)
-
-- **Action:** Quick-open `src/automation/discovery/rss.ts` (`Cmd+P` → `rss.ts`), briefly show it without editing, then close (`Cmd+W`).
-- **Speak:**
-  > "Quick check on `rss.ts`—just like `hackernews.ts`, `url.ts`, and `gmail.ts`, non-API adapters are explicitly out of scope for this task, so we leave them untouched."
-
----
-
-## `15:30–21:30` — File 4: `src/automation/store.ts` (Confirm Bug + Copy from Plan & Explain · 6 min)
-
-### Beat 4.1 (`15:30–16:15`) — Confirm the Bugs in `store.ts`
-
-- **Action:** Click `store.ts`. Highlight `writeStore` (`SET data=EXCLUDED.data`), `saveRun` (`ON CONFLICT(id) DO NOTHING`), and the local JSON `known` filter.
-- **Speak:**
-  > "Over in `store.ts`, here are the bugs we're fixing: `saveRun` runs `ON CONFLICT(id) DO NOTHING` in Postgres and filters out `known` IDs locally, so provider refreshes are silently dropped. Meanwhile `writeStore` blindly replaces `data = EXCLUDED.data`, which risks overwriting user workflow fields, and local JSON `saveRun` has no queue to serialize concurrent writes."
-
-### Beat 4.2 (`16:15–18:30`) — Copy §3 Snippets from `docs/implementation_plan.md` into `store.ts`
-
-- **Action:** Copy §3 from `docs/implementation_plan.md` into `store.ts`:
-  1. Paste `workflowFields`, `localSaveQueue`, `mergeProviderJob`, and `upsertJobSql` directly below `storePath`.
-  2. Replace the inline `INSERT INTO jobpilot_jobs...` strings in `writeStore` and `saveRun` with `upsertJobSql`.
-  3. Paste the serialized `saveLocal` / `localSaveQueue` block into the local JSON branch of `saveRun`.
-  4. Save (`Cmd+S`).
-- **Speak:**
-  > "I'll copy our two-layer merge helper, atomic Postgres `upsertJobSql`, and `localSaveQueue` implementation from §3 of `implementation_plan.md` into `store.ts` and wire `upsertJobSql` into both Postgres loops."
-
-### Beat 4.3 (`18:30–21:30`) — Walk Through the Two-Layer Merge & Concurrency Guarantee (Zero Typing!)
-
-- **Action:** Highlight `mergeProviderJob`, `upsertJobSql`, and `localSaveQueue` in `store.ts` as you explain them.
-- **Speak:**
-  > "Let's verify why both storage backends now behave identically:
-  >
-  > In `mergeProviderJob`, layer one filters out `undefined` entries from `incoming` and spreads `defined` onto `existing`—so omitted optional provider fields like `salary` and `publishedAt` survive, while an explicit empty string (`''`) intentionally overwrites. Layer two collects any defined keys from our four `workflowFields` (`status`, `application`, `applicationDraft`, `emailSignal`) on `existing` and spreads them last—so a refresh sending `status: 'discovered'` can never regress an `'applied'` or `'interviewing'` job.
-  >
-  > In Postgres, `upsertJobSql` enforces that exact rule atomically against the locked row: `(jobpilot_jobs.data || EXCLUDED.data)` merges defined incoming keys onto existing JSONB first, and `|| COALESCE((SELECT jsonb_object_agg(...) FROM jsonb_each(jobpilot_jobs.data) ...), '{}'::jsonb)` overlays the four workflow keys—avoiding any read-before-write race.
-  >
-  > In local JSON mode, `localSaveQueue` serializes concurrent `saveRun` calls inside one Node process, catching errors on the queue tail so one failure never stalls later saves—while noting that multi-process deployments require PostgreSQL."
-
----
-
-## `21:30–25:30` — File 5: `scripts/run-pipeline.ts` (Confirm Bug + Apply from Plan · 4 min)
-
-### Beat 5.1 (`21:30–22:15`) — Confirm the Bugs in `scripts/run-pipeline.ts`
-
-- **Action:** Click `scripts/run-pipeline.ts`. Briefly highlight lines 163–240 (`fresh`, `[...storedJobs.values(), ...deduped]`, `deduped.length`).
-- **Speak:**
-  > "Now in `scripts/run-pipeline.ts`, confirming the final three bugs: it filters out `known` jobs so refreshes never reach `saveRun`, passes `[...storedJobs.values(), ...deduped]` into `syncSheet` which creates duplicate rows in Google Sheets, and reports `deduped.length` as new jobs in run metadata, Telegram, and logs."
-
-### Beat 5.2 (`22:15–25:30`) — Apply §4 Snippets from `docs/implementation_plan.md` & Explain
-
-- **Action:** Copy/apply §4 from `docs/implementation_plan.md` into `scripts/run-pipeline.ts`:
-  1. Add `mergeProviderJob` to line 11 import.
-  2. Replace `seenThisRun`/`fresh`/`deduped`/`matched` with the `Map` dedupe + `newJobs` block.
-  3. Paste the `for (const job of deduped) storedJobs.set(...)` merge loop right before `if (process.env.JOBPILOT_ENABLE_SHEETS === "true")` and pass `[...storedJobs.values()]` to `syncSheet`.
-  4. Change `deduped.length` → `newJobs.length` in `saveRun` metadata (`status` & `discovered`), Telegram message, and `log.info` (keeping `deduped` as the 2nd argument to `saveRun`).
-  5. Save (`Cmd+S`).
-- **Speak:**
-  > "Pulling §4 from our plan: we import `mergeProviderJob`, collapse in-run duplicates into a `Map` (last occurrence wins) so `deduped` carries both new and refreshed jobs, and compute `newJobs` and `matched` strictly from unknown IDs.
-  >
-  > Notice the ordering before `syncSheet`: Gmail reply monitoring runs first and updates `storedJobs` with any new `emailSignal`, then we merge `deduped` into `storedJobs` via `mergeProviderJob`, and pass `[...storedJobs.values()]` to `syncSheet`—one merged row per canonical job, zero duplicates. Finally, we pass `deduped` to `saveRun` so refreshes persist, while reporting `newJobs.length` across run metadata, Telegram, and structured logs."
-
----
-
-## `25:30–29:30` — Verify All Checks & Populate File 6: `docs/job-identity.md` (4 min)
-
-### Beat 6.1 (`25:30–27:30`) — Run `npm test`, `npm run typecheck`, `npm run lint`
-
-- **Action:** In Grok Build integrated terminal, run:
-  ```bash
-  npm test && npm run typecheck && npm run lint
-  ```
-- **Speak:**
-  > "Now let's run the full verification suite against our pre-written tests and implementation: `npm test`, `npm run typecheck`, and `npm run lint`.
-  >
-  > Look at that: 2 test files, 16 tests passing—confirming deterministic keys, scope separation, URL fallback/validation, repeat `saveRun` preservation of omitted and workflow fields, and concurrent local retries—plus `tsc --noEmit` and `eslint` both passing with zero errors."
-
-### Beat 6.2 (`27:30–29:30`) — Copy §5 into `docs/job-identity.md` & Confirm Observed Numbers
-
-- **Action:** Copy §5 from `docs/implementation_plan.md` into `docs/job-identity.md`, confirm the observed test/typecheck/lint counts match your terminal output, and save (`Cmd+S`).
-- **Speak:**
-  > "I'll copy our concise architecture and verification summary from §5 into `docs/job-identity.md` and confirm the observed results match our terminal output: 2 files and 16 tests passing on the local store (explicitly noting no live Postgres test), 0 typecheck errors, 0 lint errors, plus our clear notes on out-of-scope adapters, legacy ID coexistence, and repost ambiguity."
-
----
-
-## `29:30–34:30` — Live Demo Across All 3 Approved Apps (5 min)
-
-### Beat 7.1 (`29:30–32:00`) — App 1: Grok Build (Cursor) — Live Pipeline & Dev Server
-
-- **Action:**
-  1. Terminal 1:
-     ```bash
-     npm run pipeline -- --live --board=remoteok
-     ```
-     _(Run a second time quickly to show `discovered: 0` while refreshing safely.)_
-  2. Terminal 2:
-     ```bash
-     npm run dev
-     ```
-- **Speak:**
-  > "Still in Grok Build—our primary app—let's run the live pipeline against RemoteOK to write real canonical job IDs into our store. Notice it completes cleanly, and running it a second time reports `discovered: 0` because those canonical IDs are already known and safely refreshed in place. Now I'll start the Next.js server with `npm run dev`."
-
-### Beat 7.2 (`32:00–32:45`) — App 2: Google Chrome — Confirm Server Is Running
-
-- **Action:** Switch to **Google Chrome** and open `http://localhost:3000/api/health` (or `http://localhost:3000`).
-- **Speak:**
-  > "Switching over to Google Chrome—hitting `/api/health` confirms our local server is up and responding."
-
-### Beat 7.3 (`32:45–34:30`) — App 3: Postman — Verify Canonical `id` via `/api/jobs`
-
-- **Action:** Switch to **Postman**, send `GET http://localhost:3000/api/jobs` (with `Authorization: Bearer <JOBPILOT_API_TOKEN>`), and point out the canonical `id` fields in the JSON response.
-- **Speak:**
-  > "Now switching to Postman—our third approved app—I'll call `GET http://localhost:3000/api/jobs` with our Bearer token. Look at the `id` field on each returned job: every API-board listing now has a deterministic `job-<64-char-sha256>` canonical identity instead of legacy prefixed strings or raw URL hashes."
-
----
-
-## `34:30–38:30` — Epilogue (≤ 4:00 Max)
-
-- **Action:** Switch back to **Grok Build (Cursor)** showing the green test output, deliver the closing recap, and click **Stop Recording**.
-- **Speak:**
-  > "To wrap up, here's what we implemented and verified:
-  >
-  > 1. **Canonical provider identity**: RemoteOK, Greenhouse, Ashby, and Lever now hash a scoped JSON tuple `[provider, scope, 'native'|'url', value]` with SHA-256—eliminating cross-employer collisions and fixing numeric native IDs like Greenhouse's so they never silently fall back to URL hashes.
-  > 2. **Safe two-layer upserts**: Provider refreshes update defined fields—including explicit empty strings—while preserving omitted optional fields (`salary`, `publishedAt`) and all four user-managed workflow fields (`status`, `application`, `applicationDraft`, `emailSignal`), enforced atomically in Postgres via `ON CONFLICT DO UPDATE` and sequentially in local JSON via `localSaveQueue`.
-  > 3. **Accurate downstream pipeline**: `run-pipeline.ts` merges `deduped` into `storedJobs` before Google Sheets sync to prevent duplicate rows and reports `newJobs.length` across run records, Telegram, and logs.
-  > 4. **Clear boundaries**: Non-API adapters (`rss.ts`, `hackernews.ts`, `url.ts`, `gmail.ts`) stay untouched, legacy IDs are not migrated and may coexist, reposts with new native IDs stay distinct, and tests verify the local store rather than a live Postgres instance.
-  > 5. **Verified end-to-end**: `npm test` (16/16 passing), `npm run typecheck` (0 errors), `npm run lint` (0 errors), live server confirmed in Google Chrome, and canonical `job-<sha256>` IDs confirmed via `/api/jobs` in Postman. Thanks for watching."
+End on the six-file list and the results you recorded.

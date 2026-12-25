@@ -1,0 +1,4 @@
+const definedFields = (job: DiscoveredJob) =>
+  Object.fromEntries(Object.entries(job).filter(([, value]) => value !== undefined));
+
+const jobInsert = "INSERT INTO jobpilot_jobs(id,data) VALUES($1,$2)";

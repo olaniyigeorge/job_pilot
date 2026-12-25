@@ -1,0 +1,6 @@
+async function loadPair(first: DiscoveredJob, second: DiscoveredJob) {
+  await useTempStore();
+  const start = () => saveRun(makeRun("r1"), [first]);
+  const refresh = () => saveRun({ ...makeRun("r2"), discovered: 0 }, [second]);
+  return { start, refresh };
+}
