@@ -4,7 +4,7 @@ Read only the quoted lines. The times track cumulative speaking and demonstratio
 
 ## 00:00–01:00 · Open the clean branch
 
-Show `git status --short --branch`. Read the approved goal from Studio.
+Read the approved goal from Studio, then open the pipeline.
 
 > I will extend on existing job-ingestion codebase by defining and implementing how provider records map to canonical jobs. I will produce an implementation that makes writes safe under concurrent retries, preserves legitimate updates and enforces a chosen identity rule across updates and job reposts.
 
@@ -12,7 +12,7 @@ Show `git status --short --branch`. Read the approved goal from Studio.
 
 ## 01:00–02:30 · Show the stale title
 
-Run from the recording repo. Inspect after each import.
+Run from the prepared recording repo. For a regular develop checkout, replace both occurrences of `source ../inputs/session.sh` with `source ./docs/task-1-inputs/session.sh`. Keep both replays in the same terminal. Sourcing again starts a fresh store.
 
 ```sh
 source ../inputs/session.sh
